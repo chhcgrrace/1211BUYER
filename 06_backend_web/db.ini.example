@@ -1,0 +1,7 @@
+[database]
+host = "127.0.0.1"
+user = "whitegoose_app"
+password = "請填專用帳號密碼"
+dbname = "white_goose_db"
+port = "3306"
+token_secret = "請填入32字元以上隨機字串"

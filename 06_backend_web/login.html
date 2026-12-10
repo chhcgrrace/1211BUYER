@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-TW">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>白鵝登入</title>
+  <link rel="stylesheet" href="backoffice.css">
+</head>
+<body>
+  <main class="auth-card">
+    <h1>白鵝(buyer)</h1>
+    <p>動漫周邊交易平台</p>
+    <form id="login-form">
+      <label for="email">Email</label>
+      <input id="email" name="email" type="email" placeholder="Email" autocomplete="username" required>
+      <label for="password">密碼</label>
+      <input id="password" name="password" type="password" placeholder="密碼" autocomplete="current-password" required>
+      <button type="submit">登入</button>
+    </form>
+    <button id="show-register" class="auth-link" type="button">還沒有帳號？立即註冊</button>
+    <form id="register-form" hidden>
+      <label for="register-username">使用者名稱</label>
+      <input id="register-username" name="username" placeholder="使用者名稱" maxlength="50" autocomplete="name" required>
+      <label for="register-email">Email</label>
+      <input id="register-email" name="email" type="email" placeholder="Email" maxlength="100" autocomplete="email" required>
+      <label for="register-password">設定密碼</label>
+      <input id="register-password" name="password" type="password" placeholder="至少 6 個字元" minlength="6" autocomplete="new-password" required>
+      <label for="confirm-password">再次輸入密碼</label>
+      <input id="confirm-password" name="password_confirmation" type="password" placeholder="再次輸入密碼" minlength="6" autocomplete="new-password" required>
+      <button type="submit">建立帳號</button>
+    </form>
+    <button id="show-login" class="auth-link" type="button" hidden>已有帳號？返回登入</button>
+    <p id="msg" role="status" aria-live="polite"></p>
+  </main>
+<script>
+const loginForm=document.querySelector('#login-form');
+const registerForm=document.querySelector('#register-form');
+const message=document.querySelector('#msg');
+let busy=false;
+
+function showMessage(text,type='error'){message.className=type;message.textContent=text;}
+function switchMode(register,clearMessage=true){
+  loginForm.hidden=register;
+  registerForm.hidden=!register;
+  document.querySelector('#show-register').hidden=register;
+  document.querySelector('#show-login').hidden=!register;
+  if(register&&!registerForm.elements.email.value)registerForm.elements.email.value=loginForm.elements.email.value.trim();
+  if(clearMessage)showMessage('','');
+}
+async function postJson(path,payload){
+  const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  let data;
+  try{data=await response.json();}catch{throw new Error('伺服器回應格式錯誤，請稍後再試。');}
+  if(!response.ok)throw new Error(data.message||'請求失敗');
+  return data;
+}
+function setBusy(form,value){form.querySelector('button[type="submit"]').disabled=value;}
+
+document.querySelector('#show-register').onclick=()=>switchMode(true);
+document.querySelector('#show-login').onclick=()=>switchMode(false);
+
+loginForm.addEventListener('submit',async event=>{
+  event.preventDefault();
+  if(busy)return;
+  busy=true;setBusy(loginForm,true);showMessage('登入中…','');
+  try{
+    const data=await postJson('api.php/users?action=login',{email:loginForm.elements.email.value.trim(),password:loginForm.elements.password.value});
+    sessionStorage.setItem('whitegoose_token',data.token);
+    sessionStorage.setItem('whitegoose_user',JSON.stringify(data.user));
+    location.href=data.user.role==='admin'?data.home:'index.html#products';
+  }catch(error){showMessage(error.message);}
+  finally{busy=false;setBusy(loginForm,false);}
+});
+
+registerForm.addEventListener('submit',async event=>{
+  event.preventDefault();
+  if(busy)return;
+  const password=registerForm.elements.password.value;
+  const confirmation=registerForm.elements.password_confirmation.value;
+  if(password!==confirmation){showMessage('兩次輸入的密碼不一致，請重新確認。');return;}
+  busy=true;setBusy(registerForm,true);showMessage('建立帳號中…','');
+  try{
+    const email=registerForm.elements.email.value.trim();
+    await postJson('api.php/users',{username:registerForm.elements.username.value.trim(),email,password,password_confirmation:confirmation});
+    registerForm.reset();
+    loginForm.elements.email.value=email;
+    loginForm.elements.password.value='';
+    switchMode(false,false);
+    showMessage('註冊成功，請使用新帳號登入。','success');
+  }catch(error){showMessage(error.message);}
+  finally{busy=false;setBusy(registerForm,false);}
+});
+</script>
+</body>
+</html>
