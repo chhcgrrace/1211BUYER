@@ -36,10 +36,10 @@ npm install
 npx expo start
 ```
 
-在 App 登入頁填入可從手機連線的公開或區域網路 API URL，例如：
+目前 APK 已固定使用 AWS 部署位址：
 
 ```text
-http://107.22.16.147/第3組_白鵝交易平台/06_backend_web/api.php
+http://100.63.255.53/api.php
 ```
 
-API URL 使用 AsyncStorage 保存，不需重新打包即可修改。
+只需在 App 登入頁輸入 Email 與密碼，不需輸入伺服器網址。05_mobile_app 原始碼不需要部署到 AWS；伺服器只需提供 06_backend_web 與資料庫。

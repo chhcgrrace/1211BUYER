@@ -26,6 +26,34 @@ C:\1209_SoftwareEngineering-main\05_mobile_app\android\app\build\outputs\apk\rel
 .\gradlew.bat clean
 .\gradlew.bat assembleRelease
 
+一勞永逸的原生快取重建（專案曾移動、曾從中文路徑下載，或遇到 CMake/Ninja
+找不到舊路徑時使用）：
+
+cd C:\1209_SoftwareEngineering-main\05_mobile_app
+
+$env:JAVA_HOME="C:\Program Files\Java\jdk-21.0.12.1"
+$env:ANDROID_HOME="C:\Android\Sdk"
+$env:ANDROID_SDK_ROOT="C:\Android\Sdk"
+$env:GRADLE_USER_HOME="C:\GradleCache"
+$env:TEMP="C:\Temp"
+$env:TMP="C:\Temp"
+
+Remove-Item -Recurse -Force node_modules -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force android\.gradle -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force android\app\.cxx -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force android\app\build -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force android\build -ErrorAction SilentlyContinue
+
+npm ci
+npx expo export --platform android --output-dir dist-export
+
+cd android
+.\gradlew.bat --stop
+.\gradlew.bat clean
+.\gradlew.bat assembleRelease
+
+不建議每次都跑 npx expo prebuild --clean；它可能覆蓋已手動修改的 Android 設定。
+
 複製成方便下載的檔名：
 
 Copy-Item `

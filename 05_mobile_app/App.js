@@ -3,7 +3,7 @@ import {ActivityIndicator,Alert,Button,FlatList,Image,Pressable,SafeAreaView,Scr
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as ImagePicker from 'expo-image-picker';
 
-const DEFAULT_API='http://100.63.255.53/第3組_白鵝交易平台/06_backend_web/api.php';
+const DEFAULT_API='http://100.63.255.53/api.php';
 const TOKEN_KEY='@whitegoose/token';
 const USER_KEY='@whitegoose/user';
 let API=DEFAULT_API,token=null;
