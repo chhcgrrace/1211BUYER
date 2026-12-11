@@ -100,7 +100,14 @@ case 'products':
     $viewer=null;
     if(tokenFromRequest()!=='')$viewer=auth($pdo);
     $id=intParam($parts[1]??($_GET['product_id']??0));
-    if($id){$sql='SELECT p.*,u.username AS seller_name,s.series_name,c.character_name,(SELECT GROUP_CONCAT(rp.title ORDER BY rp.product_id SEPARATOR \'、\') FROM Product_Bundles pb JOIN Products rp ON rp.product_id=pb.required_product_id WHERE pb.main_product_id=p.product_id) AS required_products FROM Products p JOIN Users u ON u.user_id=p.seller_id LEFT JOIN Anime_Series s ON s.series_id=p.series_id LEFT JOIN Characters c ON c.character_id=p.character_id WHERE p.product_id=? AND p.stock_status<>\'已下架\'';$params=[$id];if($viewer){$sql.=' AND p.seller_id<>?';$params[]=(int)$viewer['user_id'];}$q=$pdo->prepare($sql);$q->execute($params);$p=$q->fetch();if(!$p)out(404,['message'=>'商品不存在']);out(200,$p);}
+    if($id){$sql='SELECT p.*,u.username AS seller_name,s.series_name,c.character_name,(SELECT GROUP_CONCAT(rp.title ORDER BY rp.product_id SEPARATOR \'、\') FROM Product_Bundles pb JOIN Products rp ON rp.product_id=pb.required_product_id WHERE pb.main_product_id=p.product_id) AS required_products FROM Products p JOIN Users u ON u.user_id=p.seller_id LEFT JOIN Anime_Series s ON s.series_id=p.series_id LEFT JOIN Characters c ON c.character_id=p.character_id WHERE p.product_id=? AND p.stock_status<>\'已下架\'';$params=[$id];if($viewer){$sql.=' AND p.seller_id<>?';$params[]=(int)$viewer['user_id'];}$q=$pdo->prepare($sql);$q->execute($params);$p=$q->fetch();if(!$p)out(404,['message'=>'商品不存在']);
+      $rq=$pdo->prepare('SELECT r.review_id,r.rating,r.comment,r.created_at,u.username FROM Reviews r JOIN Users u ON u.user_id=r.reviewer_id WHERE r.product_id=? ORDER BY r.created_at DESC,r.review_id DESC');
+      $rq->execute([$id]);$reviews=$rq->fetchAll();
+      $p['reviews']=$reviews;
+      $p['review_count']=count($reviews);
+      $p['review_average']=$reviews?round(array_sum(array_map(fn($r)=>(int)$r['rating'],$reviews))/count($reviews),1):null;
+      out(200,$p);
+    }
     $limit=max(1,min(20,intParam($_GET['limit']??20,20)));$offset=max(0,intParam($_GET['offset']??0,0));
     $where=['p.stock_status<>\'已下架\''];$params=[];
     if($viewer){$where[]='p.seller_id<>?';$params[]=(int)$viewer['user_id'];}
@@ -198,7 +205,7 @@ case 'inventory':
 case 'seller-orders':
   $u=auth($pdo);
   if($method==='GET'){
-    $q=$pdo->prepare('SELECT o.order_id,o.created_at,o.shipping_status,o.payment_status,b.username AS buyer_name,oi.product_id,p.title,oi.quantity,oi.price_at_purchase,(oi.price_at_purchase*oi.quantity) AS line_total FROM Order_Items oi JOIN Orders o ON o.order_id=oi.order_id JOIN Products p ON p.product_id=oi.product_id JOIN Users b ON b.user_id=o.buyer_id WHERE p.seller_id=? ORDER BY o.created_at DESC,o.order_id DESC,oi.order_item_id ASC');
+    $q=$pdo->prepare('SELECT o.order_id,o.created_at,o.shipping_status,o.payment_status,(SELECT pm.payment_method FROM Payments pm WHERE pm.order_id=o.order_id LIMIT 1) AS payment_method,b.username AS buyer_name,oi.product_id,p.title,oi.quantity,oi.price_at_purchase,(oi.price_at_purchase*oi.quantity) AS line_total FROM Order_Items oi JOIN Orders o ON o.order_id=oi.order_id JOIN Products p ON p.product_id=oi.product_id JOIN Users b ON b.user_id=o.buyer_id WHERE p.seller_id=? ORDER BY o.created_at DESC,o.order_id DESC,oi.order_item_id ASC');
     $q->execute([$u['user_id']]);
     $orders=[];
     foreach($q->fetchAll() as $row){
@@ -209,6 +216,7 @@ case 'seller-orders':
           'created_at'=>$row['created_at'],
           'shipping_status'=>$row['shipping_status'],
           'payment_status'=>$row['payment_status'],
+          'payment_method'=>$row['payment_method'],
           'buyer_name'=>$row['buyer_name'],
           'items'=>[]
         ];
@@ -222,6 +230,25 @@ case 'seller-orders':
       ];
     }
     out(200,array_values($orders));
+  }
+  if($method==='PUT'){
+    $b=readJson();
+    $orderId=intParam($b['order_id']??($parts[1]??0));
+    $status=$b['status']??'shipped';
+    if($orderId<1)out(400,['message'=>'訂單編號不正確']);
+    $pdo->beginTransaction();
+    $q=$pdo->prepare('SELECT 1 FROM Orders o JOIN Order_Items oi ON oi.order_id=o.order_id JOIN Products p ON p.product_id=oi.product_id WHERE o.order_id=? AND p.seller_id=? LIMIT 1');
+    $q->execute([$orderId,$u['user_id']]);
+    if(!$q->fetch()){ $pdo->rollBack(); out(403,['message'=>'此訂單不屬於你的商品']); }
+    $q=$pdo->prepare('SELECT shipping_status FROM Orders WHERE order_id=? FOR UPDATE');
+    $q->execute([$orderId]);$order=$q->fetch();
+    if(!$order){$pdo->rollBack();out(404,['message'=>'訂單不存在']);}
+    if($status==='shipped'||$status==='已出貨'){
+      $q=$pdo->prepare('UPDATE Orders SET shipping_status=? WHERE order_id=?');
+      $q->execute(['已出貨',$orderId]);
+    }else{$pdo->rollBack();out(400,['message'=>'不支援的出貨狀態']);}
+    $pdo->commit();
+    out(200,['message'=>'商品已出貨','order_id'=>$orderId,'shipping_status'=>'已出貨']);
   }
   break;
 
@@ -240,7 +267,7 @@ case 'orders':
   $u=auth($pdo);
   if($method==='GET'){
     $id=intParam($_GET['order_id']??0);
-    $sql='SELECT o.order_id,o.buyer_id,o.total_amount,o.shipping_status,o.payment_status,o.created_at,oi.order_item_id,oi.product_id,COALESCE(p.title,\'商品已移除\') AS title,oi.quantity,oi.price_at_purchase,(oi.quantity*oi.price_at_purchase) AS line_total FROM Orders o LEFT JOIN Order_Items oi ON oi.order_id=o.order_id LEFT JOIN Products p ON p.product_id=oi.product_id WHERE o.buyer_id=?';
+    $sql='SELECT o.order_id,o.buyer_id,o.total_amount,o.shipping_status,o.payment_status,o.created_at,(SELECT pm.payment_method FROM Payments pm WHERE pm.order_id=o.order_id LIMIT 1) AS payment_method,oi.order_item_id,oi.product_id,COALESCE(p.title,\'商品已移除\') AS title,oi.quantity,oi.price_at_purchase,(oi.quantity*oi.price_at_purchase) AS line_total FROM Orders o LEFT JOIN Order_Items oi ON oi.order_id=o.order_id LEFT JOIN Products p ON p.product_id=oi.product_id WHERE o.buyer_id=?';
     if($id)$sql.=' AND o.order_id=?';
     $sql.=' ORDER BY o.created_at DESC,o.order_id DESC,oi.order_item_id ASC';
     $q=$pdo->prepare($sql);
@@ -255,6 +282,7 @@ case 'orders':
           'total_amount'=>$row['total_amount'],
           'shipping_status'=>$row['shipping_status'],
           'payment_status'=>$row['payment_status'],
+          'payment_method'=>$row['payment_method'],
           'created_at'=>$row['created_at'],
           'items'=>[]
         ];
@@ -274,16 +302,21 @@ case 'orders':
     out(200,array_values($orders));
   }
   if($method==='POST'){
-    $b=readJson();$pdo->beginTransaction();
+    $b=readJson();
+    $paymentMethod=$b['payment_method']??'信用卡';
+    if(!in_array($paymentMethod,['信用卡','LINE Pay','貨到付款'],true))out(400,['message'=>'付款方式不正確']);
+    $pdo->beginTransaction();
     try{
       $cart=$pdo->prepare('SELECT c.*,p.price,p.stock_quantity,p.title FROM Cart c JOIN Products p ON p.product_id=c.product_id WHERE c.user_id=?');$cart->execute([$u['user_id']]);$items=$cart->fetchAll();
       if(!$items)throw new Exception('購物車為空');
       $total=0;$locked=[];
       foreach($items as $item){$q=$pdo->prepare('SELECT product_id,price,stock_quantity,stock_status FROM Products WHERE product_id=? FOR UPDATE');$q->execute([$item['product_id']]);$p=$q->fetch();if(!$p||$p['stock_status']!=='販售中'||$p['stock_quantity']<$item['quantity'])throw new Exception('商品已下架或庫存不足：'.$item['title']);$locked[$item['product_id']]=$item;$total+=(float)$p['price']*$item['quantity'];}
       foreach($items as $item){$bq=$pdo->prepare('SELECT required_product_id FROM Product_Bundles WHERE main_product_id=?');$bq->execute([$item['product_id']]);foreach($bq->fetchAll() as $bundle){if(!isset($locked[(int)$bundle['required_product_id']]))throw new Exception('缺少綁物商品：商品 '.$bundle['required_product_id']);}}
-      $q=$pdo->prepare('INSERT INTO Orders(buyer_id,total_amount,payment_status) VALUES(?,?,?)');
-      $q->execute([$u['user_id'],$total,'未付款']);$orderId=(int)$pdo->lastInsertId();
+      $q=$pdo->prepare('INSERT INTO Orders(buyer_id,total_amount,payment_status,shipping_status) VALUES(?,?,?,?)');
+      $q->execute([$u['user_id'],$total,'已付款','未出貨']);$orderId=(int)$pdo->lastInsertId();
       foreach($items as $item){$q=$pdo->prepare('INSERT INTO Order_Items(order_id,product_id,quantity,price_at_purchase) VALUES(?,?,?,?)');$q->execute([$orderId,$item['product_id'],$item['quantity'],$item['price']]);$q=$pdo->prepare('UPDATE Products SET stock_quantity=stock_quantity-?,stock_status=IF(stock_quantity-?<1,?,?) WHERE product_id=?');$q->execute([$item['quantity'],$item['quantity'],'已售出','販售中',$item['product_id']]);}
+      $q=$pdo->prepare('INSERT INTO Payments(order_id,payment_method,transaction_id,amount,status,paid_at) VALUES(?,?,?,?,?,NOW())');
+      $q->execute([$orderId,$paymentMethod,'TXN'.time().'-'.$orderId,$total,'已付款']);
       $pdo->prepare('DELETE FROM Cart WHERE user_id=?')->execute([$u['user_id']]);$pdo->commit();out(201,['message'=>'訂單建立成功','order_id'=>$orderId,'total_amount'=>$total]);
     }catch(Throwable $e){if($pdo->inTransaction())$pdo->rollBack();out(400,['message'=>$e->getMessage()]);}
   }
@@ -319,7 +352,32 @@ case 'wishes':
   break;
 
 case 'reviews':
-  $u=auth($pdo);$b=readJson();if($method==='POST'){$rating=intParam($b['rating']??0);if($rating<1||$rating>5)out(400,['message'=>'評分須為1-5星']);$q=$pdo->prepare('INSERT INTO Reviews(order_id,reviewer_id,target_user_id,rating,comment) VALUES(?,?,?,?,?)');$q->execute([(int)$b['order_id'],$u['user_id'],(int)$b['target_user_id'],$rating,$b['comment']??'']);out(201,['message'=>'評價已新增']);}
+  if($method==='GET'){
+    $productId=intParam($_GET['product_id']??0);
+    if($productId<1)out(400,['message'=>'商品編號不正確']);
+    $q=$pdo->prepare('SELECT r.review_id,r.rating,r.comment,r.created_at,u.username FROM Reviews r JOIN Users u ON u.user_id=r.reviewer_id WHERE r.product_id=? ORDER BY r.created_at DESC,r.review_id DESC');
+    $q->execute([$productId]);out(200,$q->fetchAll());
+  }
+  $u=auth($pdo);
+  if($method==='POST'){
+    $b=readJson();$orderId=intParam($b['order_id']??0);$productId=intParam($b['product_id']??0);$rating=intParam($b['rating']??0);$comment=is_string($b['comment']??null)?trim($b['comment']):'';
+    if($orderId<1||$productId<1)out(400,['message'=>'訂單或商品編號不正確']);
+    if($rating<1||$rating>5)out(400,['message'=>'評分須為1-5星']);
+    if(textLength($comment)>1000)out(400,['message'=>'評論不可超過1000字']);
+    $q=$pdo->prepare('SELECT o.shipping_status FROM Orders o WHERE o.order_id=? AND o.buyer_id=?');
+    $q->execute([$orderId,$u['user_id']]);$order=$q->fetch();
+    if(!$order)out(404,['message'=>'訂單不存在']);
+    if($order['shipping_status']!=='已出貨')out(400,['message'=>'訂單出貨後才可評價']);
+    $q=$pdo->prepare('SELECT oi.product_id,p.seller_id FROM Order_Items oi JOIN Products p ON p.product_id=oi.product_id WHERE oi.order_id=? AND oi.product_id=? LIMIT 1');
+    $q->execute([$orderId,$productId]);$item=$q->fetch();
+    if(!$item)out(400,['message'=>'商品不在此訂單中']);
+    $q=$pdo->prepare('SELECT review_id FROM Reviews WHERE order_id=? AND reviewer_id=? AND product_id=?');
+    $q->execute([$orderId,$u['user_id'],$productId]);
+    if($q->fetch())out(409,['message'=>'此商品已評價']);
+    $q=$pdo->prepare('INSERT INTO Reviews(order_id,reviewer_id,target_user_id,product_id,rating,comment) VALUES(?,?,?,?,?,?)');
+    $q->execute([$orderId,$u['user_id'],(int)$item['seller_id'],$productId,$rating,$comment]);
+    out(201,['message'=>'評價已新增','review_id'=>(int)$pdo->lastInsertId()]);
+  }
   break;
 
 case 'conversations':

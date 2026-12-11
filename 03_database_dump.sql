@@ -75,7 +75,7 @@ CREATE TABLE Orders (
   order_id INT AUTO_INCREMENT PRIMARY KEY,
   buyer_id INT NOT NULL,
   total_amount DECIMAL(10,2) NOT NULL,
-  shipping_status ENUM('備貨中','已出貨','已送達') NOT NULL DEFAULT '備貨中',
+  shipping_status ENUM('未出貨','備貨中','已出貨','已送達') NOT NULL DEFAULT '未出貨',
   payment_status ENUM('未付款','已付款') NOT NULL DEFAULT '未付款',
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY (buyer_id) REFERENCES Users(user_id) ON DELETE CASCADE
@@ -146,12 +146,15 @@ CREATE TABLE Reviews (
   order_id INT NOT NULL,
   reviewer_id INT NOT NULL,
   target_user_id INT NOT NULL,
+  product_id INT NOT NULL,
   rating INT NOT NULL CHECK (rating BETWEEN 1 AND 5),
   comment VARCHAR(1000),
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uk_review_order_product (order_id,reviewer_id,product_id),
   FOREIGN KEY (order_id) REFERENCES Orders(order_id) ON DELETE CASCADE,
   FOREIGN KEY (reviewer_id) REFERENCES Users(user_id) ON DELETE CASCADE,
-  FOREIGN KEY (target_user_id) REFERENCES Users(user_id) ON DELETE CASCADE
+  FOREIGN KEY (target_user_id) REFERENCES Users(user_id) ON DELETE CASCADE,
+  FOREIGN KEY (product_id) REFERENCES Products(product_id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
 
 CREATE TABLE Revoked_Tokens (
