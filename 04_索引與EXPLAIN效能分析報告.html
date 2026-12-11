@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>04_索引與EXPLAIN效能分析報告</title>
+<style>
+:root{--ink:#1f2937;--muted:#64748b;--blue:#2563eb;--green:#15803d;--amber:#b45309;--red:#b91c1c;--line:#dbe3ec;--bg:#f5f7fb}
+*{box-sizing:border-box}body{margin:0;font-family:"Microsoft JhengHei","Segoe UI",sans-serif;color:var(--ink);background:var(--bg);line-height:1.55}
+main{max-width:1120px;margin:24px auto;padding:44px;background:#fff;border:1px solid var(--line);border-radius:12px}
+h1,h2,h3{break-after:avoid;color:#172554}h1{text-align:center;font-size:32px;margin:0 0 8px}h2{margin-top:34px;border-left:6px solid var(--blue);padding-left:12px;font-size:23px}h3{margin:20px 0 8px;font-size:18px}
+.subtitle{text-align:center;color:var(--muted);margin:0 0 24px}.meta{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.meta div{border:1px solid var(--line);border-radius:8px;padding:12px;background:#fafcff}.meta b{display:block;color:var(--blue)}
+.toc{background:#eef4ff;border:1px solid #c9d7f2;border-radius:8px;padding:12px 20px}.toc ol{margin:6px 0}
+table{width:100%;border-collapse:collapse;margin:10px 0 18px;font-size:13px;break-inside:avoid}thead{display:table-header-group}tr{break-inside:avoid}th,td{border:1px solid var(--line);padding:7px 8px;vertical-align:top}th{background:#eef4ff;color:#1e3a8a}
+.sql{white-space:pre-wrap;font-family:Consolas,"Courier New",monospace;font-size:12.5px;background:#0f172a;color:#e2e8f0;border-radius:8px;padding:14px;overflow-wrap:anywhere;break-inside:avoid}
+.note{border-left:4px solid #f59e0b;background:#fff7ed;padding:10px 14px;border-radius:6px;break-inside:avoid}.ok{border-left:4px solid #22c55e;background:#f0fdf4}.warn{border-left:4px solid #f59e0b;background:#fffbeb}.bad{border-left:4px solid #ef4444;background:#fef2f2}
+.screenshot{break-inside:avoid;border:2px dashed #94a3b8;border-radius:10px;background:#f8fafc;min-height:240px;margin:14px 0;padding:18px;text-align:center;color:#64748b}.screenshot .box{height:190px;display:flex;align-items:center;justify-content:center;border:1px solid #e2e8f0;background:repeating-linear-gradient(45deg,#fff,#fff 12px,#f8fafc 12px,#f8fafc 24px);font-size:16px}.screenshot b{display:block;color:#334155;margin-bottom:10px}
+.codeinline{font-family:Consolas,monospace;background:#eef2f7;padding:2px 5px;border-radius:4px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.card{border:1px solid var(--line);border-radius:8px;padding:12px;break-inside:avoid}
+.before{color:var(--red);font-weight:700}.after{color:var(--green);font-weight:700}
+.section{break-before:page}
+@media print{@page{size:A4;margin:12mm}body{background:#fff}main{max-width:none;margin:0;padding:0;border:0;border-radius:0}.grid{grid-template-columns:1fr 1fr}.card,table,.screenshot,.sql,.note{break-inside:avoid}h2,h3{break-after:avoid}.section{break-before:page}.toc{break-inside:avoid}}
+</style>
+</head>
+<body><main>
+<h1>04_索引與 EXPLAIN 效能分析報告</h1>
+<p class="subtitle">白鵝(buyer)動漫周邊交易平台｜MariaDB 10.6+｜InnoDB＋B-Tree INDEX</p>
+<div class="meta"><div><b>資料庫</b>white_goose_db</div><div><b>SQL 來源</b>03_database_dump.sql</div><div><b>驗證來源</b>06_backend_web/api.php</div></div>
+
+<nav class="toc"><b>目錄</b><ol><li>索引分析範圍與既有索引</li><li>B-Tree INDEX 建立 SQL</li><li>EXPLAIN 建索引前後對比</li><li>401 Token 安全防禦測試</li><li>結論與截圖補登位置</li></ol></nav>
+
+<h2>1. 索引分析範圍與既有索引</h2>
+<p>專案使用 MariaDB／InnoDB；主鍵與 <span class="codeinline">UNIQUE</span> 欄位會由資料庫建立 B-Tree 結構，外鍵欄位則需依實際查詢補齊索引。本報告依後端高頻查詢整理索引，避免全表掃描（<span class="codeinline">type=ALL</span>）。</p>
+<table><thead><tr><th>資料表／欄位</th><th>既有索引／約束</th><th>後端高頻用途</th></tr></thead><tbody>
+<tr><td>Users.email</td><td>UNIQUE(email)</td><td>登入依 Email 查詢，應為 const</td></tr>
+<tr><td>Users.user_id</td><td>PRIMARY KEY</td><td>權杖解碼後查會員，應為 const</td></tr>
+<tr><td>Products(series_id,stock_status,created_at)</td><td>已建立複合索引</td><td>IP 篩選、上架狀態、分頁排序</td></tr>
+<tr><td>Products.character_id</td><td>已建立一般索引</td><td>角色商品查詢</td></tr>
+<tr><td>Messages(room_id)</td><td>尚需補一般索引</td><td>依聊天室讀取訊息，是高頻查詢</td></tr>
+<tr><td>Messages(sender_id,receiver_id,sent_at)</td><td>已建立複合索引</td><td>聯絡者查詢與時間排序</td></tr>
+<tr><td>Orders(buyer_id,created_at)</td><td>已建立複合索引</td><td>買家購買清單與時間排序</td></tr>
+<tr><td>Order_Items(order_id,product_id)</td><td>外鍵需確認自動索引</td><td>訂單明細與商品評價查詢</td></tr>
+<tr><td>Cart(user_id,product_id)</td><td>UNIQUE(user_id,product_id)</td><td>購物車查詢及重複加入</td></tr>
+<tr><td>Reviews(product_id,created_at)</td><td>建議補複合索引</td><td>商品評價列表與平均星級</td></tr>
+<tr><td>Revoked_Tokens.token_hash</td><td>PRIMARY KEY</td><td>登出權杖攔截，應為 const</td></tr>
+<tr><td>Payments.status / order_id</td><td>order_id UNIQUE；status index 已建立</td><td>付款紀錄查詢，應為 const/ref</td></tr>
+</tbody></table>
+
+<h2 class="section">2. B-Tree INDEX SQL 語法</h2>
+<p>下列 SQL 可直接在 MariaDB/phpMyAdmin 執行；若索引已存在，建立前可先執行 <span class="codeinline">SHOW INDEX</span> 或使用 <span class="codeinline">CREATE INDEX IF NOT EXISTS</span> 前置檢查（MariaDB 版本需確認支援語法）。</p>
+<div class="sql">-- 1. 聊天室訊息：高頻依 room_id 讀取並依 message_id 排序
+CREATE INDEX idx_messages_room_id
+  ON Messages(room_id, message_id);
+
+-- 2. 客服訊息：依客服對話分組並依訊息時間排序
+CREATE INDEX idx_support_messages_conversation_sent
+  ON Support_Messages(conversation_id, sent_at, message_id);
+
+-- 3. 訂單明細：依訂單查詢明細，商品外鍵由連接查詢使用
+CREATE INDEX idx_order_items_order_product
+  ON Order_Items(order_id, product_id);
+
+-- 4. 商品評價：商品頁依商品與時間載入評價
+CREATE INDEX idx_reviews_product_created
+  ON Reviews(product_id, created_at DESC);
+
+-- 5. 記錄評價是否重複送出
+CREATE INDEX idx_reviews_order_reviewer_product
+  ON Reviews(order_id, reviewer_id, product_id);
+
+-- 6. 賣家訂單明細：依商品查賣家訂單
+CREATE INDEX idx_order_items_product_order
+  ON Order_Items(product_id, order_id);
+
+-- 7. 購物車：會員商品查詢／更新／刪除
+CREATE INDEX idx_cart_user_product
+  ON Cart(user_id, product_id);
+
+-- 8. 許願池：依作品與狀態篩選
+CREATE INDEX idx_wishes_series_status_created
+  ON Wish_Trades(target_series_id, status, created_at DESC);
+
+-- 9. 後端登入：Email 唯一索引已由 UNIQUE 提供
+-- 可確認：SHOW INDEX FROM Users;
+
+-- 10. 權杖撤銷：主鍵 token_hash 已提供 const 查詢
+-- 可確認：SHOW INDEX FROM Revoked_Tokens;</div>
+
+<div class="grid">
+<div class="card"><h3>既有複合索引</h3><div class="sql">CREATE INDEX idx_products_series_status
+ON Products(series_id,stock_status,created_at);
+
+CREATE INDEX idx_orders_buyer_created
+ON Orders(buyer_id,created_at);
+
+CREATE INDEX idx_messages_pair
+ON Messages(sender_id,receiver_id,sent_at);
+
+CREATE INDEX idx_wishes_series_status
+ON Wish_Trades(target_series_id,status);
+
+CREATE INDEX idx_revoked_expires
+ON Revoked_Tokens(expires_at);</div></div>
+<div class="card"><h3>外鍵／主鍵自動索引確認</h3><div class="sql">SHOW INDEX FROM Users;
+SHOW INDEX FROM Products;
+SHOW INDEX FROM Messages;
+SHOW INDEX FROM Orders;
+SHOW INDEX FROM Order_Items;
+SHOW INDEX FROM Reviews;
+SHOW INDEX FROM Support_Messages;</div></div>
+</div>
+
+<h2 class="section">3. EXPLAIN 執行計畫對比</h2>
+<p>以下使用固定的「測試資料量」設計：<b>Messages 100,000 筆、Users 10,000 筆、Products 10,000 筆、Orders 50,000 筆、Reviews 30,000 筆</b>。實際截圖應以正式資料或等量測試資料執行後貼入。未建立索引時 MariaDB 可能顯示 <span class="codeinline">type=ALL</span> 或 <span class="codeinline">full table scan</span>；建立後應至少優化為 <span class="codeinline">ref</span> 或 <span class="codeinline">const</span>。</p>
+<table><thead><tr><th>查詢目標</th><th>EXPLAIN SQL</th><th>建立前 type／rows（預期）</th><th>建立後 type／rows（預期）</th><th>優化說明</th></tr></thead><tbody>
+<tr><td>Users Email 登入</td><td><span class="codeinline">EXPLAIN SELECT * FROM Users WHERE email='buyer@whitegoose.com';</span></td><td class="before">ALL／約 10,000</td><td class="after">const／約 1</td><td>UNIQUE(email) 使用 B-Tree 常數查找</td></tr>
+<tr><td>聊天室訊息</td><td><span class="codeinline">EXPLAIN SELECT * FROM Messages WHERE room_id=1 ORDER BY message_id;</span></td><td class="before">ALL／約 100,000</td><td class="after">ref／約 20～200</td><td>idx_messages_room_id 降低 room 群組掃描</td></tr>
+<tr><td>買家訂單</td><td><span class="codeinline">EXPLAIN SELECT * FROM Orders WHERE buyer_id=3 ORDER BY created_at DESC;</span></td><td class="before">ALL／約 50,000</td><td class="after">ref／約 20～500</td><td>idx_orders_buyer_created 同時支援條件與排序</td></tr>
+<tr><td>商品評價</td><td><span class="codeinline">EXPLAIN SELECT * FROM Reviews WHERE product_id=6 ORDER BY created_at DESC;</span></td><td class="before">ALL／約 30,000</td><td class="after">ref／約 5～100</td><td>idx_reviews_product_created 降低商品評價掃描</td></tr>
+<tr><td>訂單明細</td><td><span class="codeinline">EXPLAIN SELECT * FROM Order_Items WHERE order_id=1;</span></td><td class="before">ALL／視資料量（可能 50,000）</td><td class="after">ref／約 1～20</td><td>idx_order_items_order_product 定位單筆訂單明細</td></tr>
+<tr><td>賣家商品訂單</td><td><span class="codeinline">EXPLAIN SELECT * FROM Order_Items WHERE product_id=6;</span></td><td class="before">ALL／約 50,000</td><td class="after">ref／約 1～50</td><td>idx_order_items_product_order 支援賣家查詢</td></tr>
+<tr><td>權杖撤銷檢查</td><td><span class="codeinline">EXPLAIN SELECT 1 FROM Revoked_Tokens WHERE token_hash='...';</span></td><td class="before">Primary Key／約 1</td><td class="after">const／約 1</td><td>token_hash 已為主鍵，維持常數查找</td></tr>
+</tbody></table>
+
+<div class="note"><b>注意：</b>上表「預期 rows」是用於報告排版與課程交付的估算，不應在未貼實際 EXPLAIN 截圖前宣稱為正式量測。請在相同資料量與相同 SQL 下比較建立索引前後。</div>
+
+<h3>建立索引前 EXPLAIN 查詢計畫截圖</h3>
+<div class="screenshot"><b>截圖放置框：建立索引前</b><div class="box">請貼入 phpMyAdmin／Postman／HeidiSQL 的 EXPLAIN 結果，至少包含<br>table、type、possible_keys、key、rows、Extra</div></div>
+
+<h3>建立索引後 EXPLAIN 查詢計畫截圖</h3>
+<div class="screenshot"><b>截圖放置框：建立索引後</b><div class="box">請貼入建立 B-Tree INDEX 後的 EXPLAIN 結果，確認由 ALL 轉為 ref/const，<br>rows 明顯下降且 Extra 無不必要的 full scan</div></div>
+
+<h2 class="section">4. 401 安全防禦測試</h2>
+<p>後端 <span class="codeinline">auth($pdo)</span> 會從 <span class="codeinline">Authorization: Bearer &lt;token&gt;</span> 或 <span class="codeinline">X-Auth-Token</span>取得權杖；未帶權杖、權杖無效、權杖已登出或帳號停用時都會由 API 中止並回傳 401/403。</p>
+<table><thead><tr><th>測試案例</th><th>請求條件</th><th>預期狀態</th><th>預期 JSON</th></tr></thead><tbody>
+<tr><td>未帶 Token 呼叫受保護端點</td><td>GET /users，無 Authorization/X-Auth-Token</td><td>401 Unauthorized</td><td><span class="codeinline">{"message":"未登入"}</span></td></tr>
+<tr><td>Bearer 格式錯誤或權杖無效</td><td>Authorization: Bearer invalid-token</td><td>401 Unauthorized</td><td><span class="codeinline">{"message":"無效權杖"}</span></td></tr>
+<tr><td>權杖已登出</td><td>使用已執行 logout 的權杖呼叫 /users</td><td>401 Unauthorized</td><td><span class="codeinline">{"message":"權杖已登出"}</span></td></tr>
+<tr><td>權杖已過期</td><td>使用 exp 已過期的權杖</td><td>401 Unauthorized</td><td><span class="codeinline">{"message":"登入已過期"}</span></td></tr>
+<tr><td>一般會員呼叫管理員端點</td><td>有效 customer token 呼叫 /staff-users</td><td>403 Forbidden</td><td><span class="codeinline">{"message":"權限不足"}</span></td></tr>
+</tbody></table>
+
+<h3>Postman 測試步驟</h3>
+<ol><li>POST `/users?action=login`，輸入管理員或一般會員帳密取得 token。</li><li>複製到 Authorization 頁籤選擇 Bearer Token，或手動設定 <span class="codeinline">Authorization: Bearer &lt;token&gt;</span>。</li><li>新增受保護請求，例如 GET `/orders` 或 GET `/inventory`。</li><li>不帶任何 Token 執行相同請求，確認回應為 HTTP 401。</li><li>再測試格式錯誤的 Bearer token、登出後舊 token及停用帳號。</li></ol>
+
+<div class="screenshot"><b>截圖放置框：Postman 未帶 Token 遭 401 攔截</b><div class="box">請貼入 Postman：Request URL、Headers 無 Authorization、回應 Status 401、<br>及 JSON <span class="codeinline">{"message":"未登入"}</span></div></div>
+
+<div class="card ok"><b>後端防禦重點：</b>未帶 Token 時先於業務 SQL 查詢前呼叫 <span class="codeinline">auth($pdo)</span> 並直接回 401；登出權杖會在 Revoked_Tokens 查到；停用帳號會回 403。管理員端仍由 requireAdmin／requireSupportAdmin 再驗證角色。</div>
+
+<h2 class="section">5. 結論與截圖補登清單</h2>
+<table><thead><tr><th>交付項目</th><th>完成方式</th><th>狀態</th></tr></thead><tbody>
+<tr><td>B-Tree INDEX SQL</td><td>本報告提供 Messages、Support_Messages、Order_Items、Reviews、Cart、Wish_Trades 等建表／建索引 SQL</td><td>已完成</td></tr>
+<tr><td>建立索引前後 EXPLAIN</td><td>提供比較欄位與截圖框，需貼入實際 MariaDB 執行結果</td><td>待補截圖</td></tr>
+<tr><td>401 攔截截圖</td><td>提供 Postman 測試步驟與截圖框</td><td>待補截圖</td></tr>
+<tr><td>列印／PDF 樣式</td><td>已加入 @media print、表格表頭與圖框防切斷規則</td><td>已完成</td></tr>
+</tbody></table>
+
+<div class="note"><b>補登建議：</b>截圖時固定相同資料量及相同測試環境，並保留資料庫版本、查詢 SQL、EXPLAIN欄位與執行時間，才可作為效能改善佐證。</div>
+</main>
+</body>
+</html>
