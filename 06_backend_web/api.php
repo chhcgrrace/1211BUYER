@@ -49,6 +49,33 @@ function requireAdmin($pdo){$u=auth($pdo);if($u['role']!=='admin')out(403,['mess
 function requireSupportAdmin($pdo){$u=auth($pdo);if($u['role']!=='admin'||strtolower($u['email'])!=='admin@whitegoose.com')out(403,['message'=>'僅客服管理員可使用此功能']);return $u;}
 function intParam($value,$fallback=0){$v=filter_var($value,FILTER_VALIDATE_INT);return $v===false?$fallback:(int)$v;}
 function textLength($value){if(function_exists('mb_strlen'))return mb_strlen($value,'UTF-8');$length=preg_match_all('/./us',$value);return $length===false?strlen($value):$length;}
+function ensureProductImageDirectory(){
+  $directory=__DIR__.'/product_image';
+  if(!is_dir($directory)&&!mkdir($directory,0775,true)&&!is_dir($directory)){
+    out(500,['message'=>'無法建立商品圖片儲存資料夾']);
+  }
+  if(!is_writable($directory))@chmod($directory,0775);
+  if(!is_writable($directory))out(500,['message'=>'商品圖片資料夾沒有寫入權限','path'=>$directory]);
+  return $directory;
+}
+function storeUploadedProductImage($image){
+  if(!isset($image['tmp_name'])||$image['error']!==UPLOAD_ERR_OK)return null;
+  if(!is_uploaded_file($image['tmp_name'])&&(!is_file($image['tmp_name'])||!is_readable($image['tmp_name'])))out(400,['message'=>'上傳的圖片無效']);
+  if($image['size']>5*1024*1024)out(400,['message'=>'圖片大小不可超過 5 MB']);
+  if(!class_exists('finfo'))out(500,['message'=>'伺服器未啟用圖片類型驗證功能']);
+  $mime=(new finfo(FILEINFO_MIME_TYPE))->file($image['tmp_name']);
+  $imageTypes=['image/jpeg'=>'jpg','image/png'=>'png','image/webp'=>'webp'];
+  if(!isset($imageTypes[$mime]))out(400,['message'=>'圖片格式僅支援 JPEG、PNG 或 WebP']);
+  $imageInfo=@getimagesize($image['tmp_name']);
+  if($imageInfo===false||$imageInfo['mime']!==$mime||(int)$imageInfo[0]<1||(int)$imageInfo[1]<1||(int)$imageInfo[0]>10000||(int)$imageInfo[1]>10000||(int)$imageInfo[0]*(int)$imageInfo[1]>50000000)out(400,['message'=>'圖片內容無效或尺寸過大']);
+  $directory=ensureProductImageDirectory();
+  $filename=bin2hex(random_bytes(16)).'.'.$imageTypes[$mime];
+  $destination=$directory.'/'.$filename;
+  $saved=move_uploaded_file($image['tmp_name'],$destination);
+  if(!$saved)$saved=@copy($image['tmp_name'],$destination);
+  if(!$saved||!is_file($destination))out(500,['message'=>'無法儲存商品圖片','path'=>'product_image/'.$filename]);
+  return 'product_image/'.$filename;
+}
 
 $path=parse_url($_SERVER['REQUEST_URI'],PHP_URL_PATH);
 $pathInfo=$_SERVER['PATH_INFO']??preg_replace('#^.*?/api\.php#','',$path);
@@ -108,13 +135,38 @@ case 'products':
       $p['review_average']=$reviews?round(array_sum(array_map(fn($r)=>(int)$r['rating'],$reviews))/count($reviews),1):null;
       out(200,$p);
     }
-    $limit=max(1,min(20,intParam($_GET['limit']??20,20)));$offset=max(0,intParam($_GET['offset']??0,0));
+    $limit=max(1,min(20,intParam($_GET['limit']??20,20)));
+    $page=max(1,intParam($_GET['page']??1,1));
+    $offset=isset($_GET['page'])
+      ?($page-1)*$limit
+      :max(0,intParam($_GET['offset']??0,0));
     $where=['p.stock_status<>\'已下架\''];$params=[];
     if($viewer){$where[]='p.seller_id<>?';$params[]=(int)$viewer['user_id'];}
     if(isset($_GET['series_id'])){$where[]='p.series_id=?';$params[]=intParam($_GET['series_id']);}
+    $countSql='SELECT COUNT(*) AS total FROM Products p';
+    $countWhere=['p.stock_status<>\'已下架\''];
+    if($viewer)$countWhere[]='p.seller_id<>?';
+    if(isset($_GET['series_id']))$countWhere[]='p.series_id=?';
+    $countSql.=' WHERE '.implode(' AND ',array_values(array_unique($countWhere)));
+    $countParams=[];
+    if($viewer)$countParams[]=(int)$viewer['user_id'];
+    if(isset($_GET['series_id']))$countParams[]=intParam($_GET['series_id']);
+
     $sql='SELECT p.*,u.username AS seller_name,s.series_name,c.character_name,(SELECT GROUP_CONCAT(rp.title ORDER BY rp.product_id SEPARATOR \'、\') FROM Product_Bundles pb JOIN Products rp ON rp.product_id=pb.required_product_id WHERE pb.main_product_id=p.product_id) AS required_products FROM Products p JOIN Users u ON u.user_id=p.seller_id LEFT JOIN Anime_Series s ON s.series_id=p.series_id LEFT JOIN Characters c ON c.character_id=p.character_id';
     if($where)$sql.=' WHERE '.implode(' AND ',$where);$sql.=' ORDER BY p.created_at DESC LIMIT ? OFFSET ?';
-    $q=$pdo->prepare($sql);foreach($params as $i=>$v)$q->bindValue($i+1,$v,PDO::PARAM_INT);$q->bindValue(count($params)+1,$limit,PDO::PARAM_INT);$q->bindValue(count($params)+2,$offset,PDO::PARAM_INT);$q->execute();out(200,$q->fetchAll());
+    $q=$pdo->prepare($sql);foreach($params as $i=>$v)$q->bindValue($i+1,$v,PDO::PARAM_INT);$q->bindValue(count($params)+1,$limit,PDO::PARAM_INT);$q->bindValue(count($params)+2,$offset,PDO::PARAM_INT);$q->execute();$items=$q->fetchAll();
+
+    if(isset($_GET['page'])){
+      $cq=$pdo->prepare($countSql);$cq->execute($countParams);$total=(int)$cq->fetchColumn();
+      $totalPages=max(1,(int)ceil($total/$limit));
+      if($page>$totalPages)$page=$totalPages;
+      if($page!==max(1,intParam($_GET['page']??1,1))){
+        $offset=($page-1)*$limit;
+        $q=$pdo->prepare($sql);foreach($params as $i=>$v)$q->bindValue($i+1,$v,PDO::PARAM_INT);$q->bindValue(count($params)+1,$limit,PDO::PARAM_INT);$q->bindValue(count($params)+2,$offset,PDO::PARAM_INT);$q->execute();$items=$q->fetchAll();
+      }
+      out(200,['data'=>$items,'total'=>$total,'totalPages'=>$totalPages,'page'=>$page,'limit'=>$limit]);
+    }
+    out(200,$items);
   }
   $u=auth($pdo);
   if($method==='POST'){
@@ -146,21 +198,8 @@ case 'products':
     }
     $imagePath=null;
     if(isset($_FILES['image'])&&$_FILES['image']['error']!==UPLOAD_ERR_NO_FILE){
-      $image=$_FILES['image'];
-      if($image['error']!==UPLOAD_ERR_OK)out(400,['message'=>'圖片上傳失敗，請重新選擇圖片']);
-      if(!is_uploaded_file($image['tmp_name']))out(400,['message'=>'上傳的圖片無效']);
-      if($image['size']>5*1024*1024)out(400,['message'=>'圖片大小不可超過 5 MB']);
-      if(!class_exists('finfo'))out(500,['message'=>'伺服器未啟用圖片類型驗證功能']);
-      $mime=(new finfo(FILEINFO_MIME_TYPE))->file($image['tmp_name']);
-      $imageTypes=['image/jpeg'=>'jpg','image/png'=>'png','image/webp'=>'webp'];
-      if(!isset($imageTypes[$mime]))out(400,['message'=>'圖片格式僅支援 JPEG、PNG 或 WebP']);
-      $imageInfo=@getimagesize($image['tmp_name']);
-      if($imageInfo===false||$imageInfo['mime']!==$mime||(int)$imageInfo[0]<1||(int)$imageInfo[1]<1||(int)$imageInfo[0]>10000||(int)$imageInfo[1]>10000||(int)$imageInfo[0]*(int)$imageInfo[1]>50000000)out(400,['message'=>'圖片內容無效或尺寸過大']);
-      $imageDirectory=__DIR__.'/product_image';
-      if(!is_dir($imageDirectory)&&!mkdir($imageDirectory,0755,true)&&!is_dir($imageDirectory))out(500,['message'=>'無法建立商品圖片儲存資料夾']);
-      $filename=bin2hex(random_bytes(16)).'.'.$imageTypes[$mime];
-      if(!move_uploaded_file($image['tmp_name'],$imageDirectory.'/'.$filename))out(500,['message'=>'無法儲存商品圖片']);
-      $imagePath='product_image/'.$filename;
+      if($_FILES['image']['error']!==UPLOAD_ERR_OK)out(400,['message'=>'圖片上傳失敗，請重新選擇圖片']);
+      $imagePath=storeUploadedProductImage($_FILES['image']);
     }
     try{
       $q=$pdo->prepare('INSERT INTO Products(seller_id,series_id,character_id,title,description,image_path,price,stock_quantity) VALUES(?,?,?,?,?,?,?,?)');
@@ -175,8 +214,47 @@ case 'products':
     $id=intParam($parts[1]??($_GET['product_id']??0));
     if($id<1)out(400,['message'=>'商品編號不正確']);
     $pdo->beginTransaction();
-    $q=$pdo->prepare('SELECT stock_status,delisting_reason,stock_status_before_delisting,stock_quantity FROM Products WHERE product_id=? AND seller_id=? FOR UPDATE');$q->execute([$id,$u['user_id']]);$product=$q->fetch();
+    $q=$pdo->prepare('SELECT stock_status,delisting_reason,stock_status_before_delisting,stock_quantity,image_path,series_id,character_id FROM Products WHERE product_id=? AND seller_id=? FOR UPDATE');$q->execute([$id,$u['user_id']]);$product=$q->fetch();
     if(!$product){$pdo->rollBack();out(404,['message'=>'找不到你的商品']);}
+    $b=stripos($_SERVER['CONTENT_TYPE']??'','multipart/form-data')===0?$_POST:readJson();
+    $isEdit=isset($b['title'])||isset($b['price'])||isset($b['stock_quantity'])||isset($b['series_id'])||isset($b['character_id'])||isset($b['description'])||isset($_FILES['image']);
+    if($isEdit){
+      $title=is_string($b['title']??null)?trim($b['title']):'';
+      $description=is_string($b['description']??null)?trim($b['description']):'';
+      $priceValue=$b['price']??null;
+      $quantityValue=$b['stock_quantity']??null;
+      if($title===''||textLength($title)>100)out(400,['message'=>'商品名稱須為 1 至 100 個字元']);
+      if(textLength($description)>1000)out(400,['message'=>'商品描述不可超過 1000 個字元']);
+      if(!is_numeric($priceValue)||(float)$priceValue<=0||(float)$priceValue>99999999.99)out(400,['message'=>'價格須大於 0 且不可超過 99,999,999.99']);
+      $priceCents=round((float)$priceValue*100);
+      if(abs((float)$priceValue*100-$priceCents)>0.0001)out(400,['message'=>'價格最多只能有兩位小數']);
+      $quantity=filter_var($quantityValue,FILTER_VALIDATE_INT,['options'=>['min_range'=>1,'max_range'=>2147483647]]);
+      if($quantity===false)out(400,['message'=>'庫存數量須為大於 0 的整數']);
+      $seriesId=null;
+      if(($b['series_id']??'')!==''){
+        $seriesId=filter_var($b['series_id'],FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
+        if($seriesId===false)out(400,['message'=>'作品資料不正確']);
+        $q=$pdo->prepare('SELECT 1 FROM Anime_Series WHERE series_id=?');$q->execute([$seriesId]);if(!$q->fetchColumn())out(400,['message'=>'選擇的作品不存在']);
+      }
+      $characterId=null;
+      if(($b['character_id']??'')!==''){
+        $characterId=filter_var($b['character_id'],FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
+        if($characterId===false||$seriesId===null)out(400,['message'=>'請先選擇有效的作品與角色']);
+        $q=$pdo->prepare('SELECT 1 FROM Characters WHERE character_id=? AND series_id=?');$q->execute([$characterId,$seriesId]);if(!$q->fetchColumn())out(400,['message'=>'角色不屬於所選作品']);
+      }
+      $imagePath=$product['image_path'];
+      if(isset($_FILES['image'])&&$_FILES['image']['error']!==UPLOAD_ERR_NO_FILE){
+        if($_FILES['image']['error']!==UPLOAD_ERR_OK)out(400,['message'=>'圖片上傳失敗']);
+        $imagePath=storeUploadedProductImage($_FILES['image']);
+      }
+      $q=$pdo->prepare('UPDATE Products SET title=?,description=?,image_path=?,price=?,stock_quantity=?,series_id=?,character_id=? WHERE product_id=? AND seller_id=?');
+      $q->execute([$title,$description,$imagePath,number_format($priceCents/100,2,'.',''),$quantity,$seriesId,$characterId,$id,$u['user_id']]);
+      if($imagePath!==$product['image_path']&&$product['image_path']){
+        $old=__DIR.'/'.$product['image_path'];if(is_file($old)&&str_starts_with($product['image_path'],'product_image/'))unlink($old);
+      }
+      $pdo->commit();
+      out(200,['message'=>'商品資料已更新','product_id'=>$id]);
+    }
     if(($parts[2]??'')==='restore'){
       if($product['delisting_reason']==='admin'){$pdo->rollBack();out(403,['message'=>'此商品由管理員強制下架，只有管理員可以重新上架']);}
       if($product['stock_status']!=='已下架'){$pdo->commit();out(200,['message'=>'商品目前已上架','product_id'=>$id]);}
@@ -198,7 +276,16 @@ case 'inventory':
   $u=auth($pdo);
   if($method==='GET'){
     $q=$pdo->prepare('SELECT p.*,s.series_name,c.character_name FROM Products p LEFT JOIN Anime_Series s ON s.series_id=p.series_id LEFT JOIN Characters c ON c.character_id=p.character_id WHERE p.seller_id=? ORDER BY p.created_at DESC,p.product_id DESC');
-    $q->execute([$u['user_id']]);out(200,$q->fetchAll());
+    $q->execute([$u['user_id']]);$products=$q->fetchAll();
+    foreach($products as &$product){
+      $rq=$pdo->prepare('SELECT r.review_id,r.rating,r.comment,r.created_at,u.username AS reviewer_name FROM Reviews r JOIN Users u ON u.user_id=r.reviewer_id WHERE r.product_id=? ORDER BY r.created_at DESC,r.review_id DESC');
+      $rq->execute([(int)$product['product_id']]);$reviews=$rq->fetchAll();
+      $product['reviews']=$reviews;
+      $product['review_count']=count($reviews);
+      $product['review_average']=$reviews?round(array_sum(array_map(fn($r)=>(int)$r['rating'],$reviews))/count($reviews),1):null;
+    }
+    unset($product);
+    out(200,$products);
   }
   break;
 
@@ -226,7 +313,10 @@ case 'seller-orders':
         'title'=>$row['title'],
         'quantity'=>(int)$row['quantity'],
         'price_at_purchase'=>$row['price_at_purchase'],
-        'line_total'=>$row['line_total']
+        'line_total'=>$row['line_total'],
+        'review_id'=>$row['review_id']!==null?(int)$row['review_id']:null,
+        'review_rating'=>$row['review_rating']!==null?(int)$row['review_rating']:null,
+        'review_comment'=>$row['review_comment']
       ];
     }
     out(200,array_values($orders));
@@ -267,11 +357,12 @@ case 'orders':
   $u=auth($pdo);
   if($method==='GET'){
     $id=intParam($_GET['order_id']??0);
-    $sql='SELECT o.order_id,o.buyer_id,o.total_amount,o.shipping_status,o.payment_status,o.created_at,(SELECT pm.payment_method FROM Payments pm WHERE pm.order_id=o.order_id LIMIT 1) AS payment_method,oi.order_item_id,oi.product_id,COALESCE(p.title,\'商品已移除\') AS title,oi.quantity,oi.price_at_purchase,(oi.quantity*oi.price_at_purchase) AS line_total FROM Orders o LEFT JOIN Order_Items oi ON oi.order_id=o.order_id LEFT JOIN Products p ON p.product_id=oi.product_id WHERE o.buyer_id=?';
+    $sql='SELECT o.order_id,o.buyer_id,o.total_amount,o.shipping_status,o.payment_status,o.created_at,(SELECT pm.payment_method FROM Payments pm WHERE pm.order_id=o.order_id LIMIT 1) AS payment_method,oi.order_item_id,oi.product_id,COALESCE(p.title,\'商品已移除\') AS title,oi.quantity,oi.price_at_purchase,(oi.quantity*oi.price_at_purchase) AS line_total,(SELECT r.review_id FROM Reviews r WHERE r.order_id=o.order_id AND r.reviewer_id=? AND r.product_id=oi.product_id LIMIT 1) AS review_id,(SELECT r.rating FROM Reviews r WHERE r.order_id=o.order_id AND r.reviewer_id=? AND r.product_id=oi.product_id LIMIT 1) AS review_rating,(SELECT r.comment FROM Reviews r WHERE r.order_id=o.order_id AND r.reviewer_id=? AND r.product_id=oi.product_id LIMIT 1) AS review_comment FROM Orders o LEFT JOIN Order_Items oi ON oi.order_id=o.order_id LEFT JOIN Products p ON p.product_id=oi.product_id WHERE o.buyer_id=?';
     if($id)$sql.=' AND o.order_id=?';
     $sql.=' ORDER BY o.created_at DESC,o.order_id DESC,oi.order_item_id ASC';
     $q=$pdo->prepare($sql);
-    $q->execute($id?[$u['user_id'],$id]:[$u['user_id']]);
+    $params=$id?[$u['user_id'],$u['user_id'],$u['user_id'],$u['user_id'],$id]:[$u['user_id'],$u['user_id'],$u['user_id'],$u['user_id']];
+    $q->execute($params);
     $orders=[];
     foreach($q->fetchAll() as $row){
       $orderId=(int)$row['order_id'];
@@ -294,7 +385,10 @@ case 'orders':
           'title'=>$row['title'],
           'quantity'=>(int)$row['quantity'],
           'price_at_purchase'=>$row['price_at_purchase'],
-          'line_total'=>$row['line_total']
+          'line_total'=>$row['line_total'],
+          'review_id'=>$row['review_id']!==null?(int)$row['review_id']:null,
+          'review_rating'=>$row['review_rating']!==null?(int)$row['review_rating']:null,
+          'review_comment'=>$row['review_comment']
         ];
       }
     }

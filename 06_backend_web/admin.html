@@ -13,7 +13,7 @@
     <div id="users"></div>
 
     <section id="support-section">
-      <h2>客服聊天室</h2>
+      <h2>客服</h2>
       <p>客服帳號：admin@whitegoose.com。聊天室每 2.5 秒同步訊息。</p>
       <p id="support-error" class="notice err" hidden></p>
       <div class="support-admin-layout">
@@ -175,7 +175,7 @@
         await loadSupportMessages();
         showSupportError('');
       } catch (error) {
-        showSupportError('客服聊天室同步失敗：' + error.message);
+        showSupportError('客服同步失敗：' + error.message);
       } finally {
         supportTimer = setTimeout(pollSupport, 2500);
       }
@@ -219,7 +219,7 @@
     call('api.php/users').then(user => {
       activeSupportAdminId = Number(user.user_id);
       return pollSupport();
-    }).catch(error => showSupportError('客服聊天室啟動失敗：' + error.message));
+    }).catch(error => showSupportError('客服啟動失敗：' + error.message));
     window.addEventListener('beforeunload', () => clearTimeout(supportTimer));
   </script>
 </body>
