@@ -157,7 +157,21 @@
     // \B 確保不會插在字串最前面（1000 → 1,000 而不是 ,1,000）
     return (v < 0 ? '-$' : '$') + whole.replace(/\B(?=(\d{3})+$)/g, ',') + frac;
   }
-  function when(v) { return v ? String(v).replace('T', ' ').slice(0, 19) : '—'; }
+  function when(v) {
+    if (!v) return '—';
+    var text = String(v).trim();
+    if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}/.test(text)) {
+      text = text.replace(' ', 'T');
+      if (!/[zZ]|[+-]\d{2}:\d{2}$/.test(text)) text += '+08:00';
+    }
+    var date = new Date(text);
+    if (isNaN(date.getTime())) return String(v).replace('T', ' ').slice(0, 19);
+    return date.toLocaleString('zh-TW', {
+      timeZone: 'Asia/Taipei',
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false
+    });
+  }
   function $(id) { return document.getElementById(id); }
 
   function notify(msg, kind) {

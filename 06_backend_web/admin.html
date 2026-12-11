@@ -1,13 +1,226 @@
-<!doctype html><html lang="zh-TW"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>白鵝管理後台</title><link rel="stylesheet" href="backoffice.css"></head>
-<body><header class="topbar"><h1>白鵝管理後台</h1><button id="logout">登出</button></header><main><h2>會員管理</h2><div id="users"></div><section id="support-section"><h2>客服案件</h2><button id="reload-support" type="button">重新載入客服案件</button><p id="support-error" class="notice err" hidden></p><div id="support-requests" class="grid" aria-live="polite"></div></section><h2>商品管理</h2><button id="reload-products">重新載入商品</button><div id="products" class="grid"></div></main>
-<script>
-const token=sessionStorage.getItem('whitegoose_token');if(!token)location.href='login.html';
-const headers={'Content-Type':'application/json','X-Auth-Token':token};
-async function call(path,opt={}){opt.headers={...headers,...opt.headers};const r=await fetch(path,opt);const d=await r.json();if(!r.ok)throw new Error(d.message||'請求失敗');return d;}
-function escapeHtml(value){return String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));}
-async function users(){const d=await call('api.php/staff-users');document.querySelector('#users').innerHTML=d.map(u=>`<p>${escapeHtml(u.username)} / ${escapeHtml(u.email)} / ${escapeHtml(u.role)} / ${escapeHtml(u.status)} <button onclick="toggleUser(${Number(u.user_id)},'${u.status==='active'?'suspended':'active'}')">${u.status==='active'?'停用':'啟用'}</button></p>`).join('')}
-window.toggleUser=async(user_id,status)=>{await call('api.php/staff-users',{method:'PUT',body:JSON.stringify({user_id,status})});users()};
-async function products(){const d=await call('api.php/products?limit=20&offset=0');document.querySelector('#products').innerHTML=d.map(p=>`<article class="card"><h3>${escapeHtml(p.title)}</h3><p>庫存：${Number(p.stock_quantity)}</p></article>`).join('')}
-async function supportRequests(){const list=document.querySelector('#support-requests');const error=document.querySelector('#support-error');error.hidden=true;list.textContent='載入中…';try{const requests=await call('api.php/staff-support-requests');list.innerHTML=requests.length?requests.map(r=>`<article class="card support-request"><h3>${escapeHtml(r.subject)}</h3><p>案件編號：${Number(r.support_request_id)}　狀態：${escapeHtml(r.status)}</p><p>會員：${escapeHtml(r.account_name)}</p><p>聯絡姓名：${escapeHtml(r.contact_name)}</p><p>連絡電話：${escapeHtml(r.contact_phone)}</p><p>Email：${escapeHtml(r.contact_email||'未提供')}</p><p>提交時間：${escapeHtml(r.created_at)}</p><div class="support-description">${escapeHtml(r.description)}</div></article>`).join(''):'<p>目前沒有客服案件。</p>';}catch(e){list.textContent='';error.textContent='客服案件載入失敗：'+e.message;error.hidden=false;}}
-document.querySelector('#logout').onclick=()=>{sessionStorage.clear();location.href='login.html'};document.querySelector('#reload-products').onclick=products;document.querySelector('#reload-support').onclick=supportRequests;users();products();supportRequests();
-</script></body></html>
+<!doctype html>
+<html lang="zh-TW">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>白鵝管理後台</title>
+  <link rel="stylesheet" href="backoffice.css">
+</head>
+<body>
+  <header class="topbar"><h1>白鵝管理後台</h1><button id="logout">登出</button></header>
+  <main>
+    <h2>會員管理</h2>
+    <div id="users"></div>
+
+    <section id="support-section">
+      <h2>客服聊天室</h2>
+      <p>客服帳號：admin@whitegoose.com。聊天室每 2.5 秒同步訊息。</p>
+      <p id="support-error" class="notice err" hidden></p>
+      <div class="support-admin-layout">
+        <aside id="support-conversations" aria-label="客服對話列表">載入中…</aside>
+        <section class="support-admin-chat" aria-label="客服對話">
+          <strong id="support-title">選擇一位用戶</strong>
+          <div id="support-messages" class="conversation-messages" aria-live="polite">選擇對話以查看完整訊息紀錄。</div>
+          <form id="support-message-form" class="conversation-compose">
+            <textarea id="support-message-content" maxlength="1000" rows="2" placeholder="輸入客服回覆…" disabled required></textarea>
+            <button type="submit" disabled>回覆</button>
+          </form>
+        </section>
+      </div>
+    </section>
+
+    <section>
+      <h2>商品管理</h2>
+      <button id="reload-products" type="button">重新載入商品</button>
+      <div id="products" class="grid" aria-live="polite"></div>
+    </section>
+  </main>
+  <script>
+    const token = sessionStorage.getItem('whitegoose_token');
+    if (!token) location.href = 'login.html';
+    const headers = {'Content-Type': 'application/json', 'X-Auth-Token': token};
+    async function call(path, options = {}) {
+      const response = await fetch(path, {...options, headers: {...headers, ...(options.headers || {})}});
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || '請求失敗');
+      return data;
+    }
+    function formatTaipeiTime(value) {
+      if (!value) return '—';
+      let text = String(value).trim();
+      if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}/.test(text)) {
+        text = text.replace(' ', 'T');
+        if (!/[zZ]|[+-]\d{2}:\d{2}$/.test(text)) text += '+08:00';
+      }
+      const date = new Date(text);
+      if (Number.isNaN(date.getTime())) return String(value).replace('T', ' ').slice(0, 19);
+      return date.toLocaleString('zh-TW', {
+        timeZone: 'Asia/Taipei',
+        year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false
+      });
+    }
+    function escapeHtml(value) {
+      return String(value ?? '').replace(/[&<>"']/g, char => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[char]));
+    }
+
+    async function users() {
+      const members = await call('api.php/staff-users');
+      document.querySelector('#users').innerHTML = members.map(user =>
+        `<p>${escapeHtml(user.username)} / ${escapeHtml(user.email)} / ${escapeHtml(user.role)} / ${escapeHtml(user.status)}
+          <button onclick="toggleUser(${Number(user.user_id)},'${user.status === 'active' ? 'suspended' : 'active'}')">${user.status === 'active' ? '停用' : '啟用'}</button></p>`
+      ).join('');
+    }
+    window.toggleUser = async (userId, status) => {
+      try {
+        await call('api.php/staff-users', {method: 'PUT', body: JSON.stringify({user_id: userId, status})});
+        await users();
+      } catch (error) {
+        alert('會員狀態更新失敗：' + error.message);
+      }
+    };
+
+    async function products() {
+      const list = document.querySelector('#products');
+      list.textContent = '載入中…';
+      try {
+        const rows = await call('api.php/staff-products');
+        list.innerHTML = rows.length ? rows.map(product => {
+          const isForced = product.stock_status === '已下架' && product.delisting_reason === 'admin';
+          const state = product.stock_status === '已下架'
+            ? (isForced ? `管理員強制下架（下架前：${product.stock_status_before_delisting || '未知'}）` : '賣家自行下架')
+            : product.stock_status;
+          const action = isForced
+            ? `<button onclick="restoreAdminProduct(${Number(product.product_id)})">${product.stock_status_before_delisting === '已售出' ? '解除強制下架（恢復已售出）' : '重新上架'}</button>`
+            : `<button class="danger" onclick="forceDelistProduct(${Number(product.product_id)})">強制下架</button>`;
+          return `<article class="card"><h3>${escapeHtml(product.title)}</h3>
+            <p>賣家：${escapeHtml(product.seller_name)}（${escapeHtml(product.seller_email)}）</p>
+            <p>庫存：${Number(product.stock_quantity)}　狀態：${escapeHtml(state)}</p>${action}</article>`;
+        }).join('') : '<p>目前沒有商品。</p>';
+      } catch (error) {
+        list.textContent = '商品載入失敗：' + error.message;
+      }
+    }
+    window.forceDelistProduct = async productId => {
+      if (!confirm('確定要強制下架此商品？買家將無法瀏覽或購買，購物車中的商品也會移除。')) return;
+      try {
+        await call(`api.php/staff-products/${encodeURIComponent(productId)}/force-delisting`, {method: 'PUT'});
+        await products();
+      } catch (error) {
+        alert('強制下架失敗：' + error.message);
+      }
+    };
+    window.restoreAdminProduct = async productId => {
+      try {
+        await call(`api.php/staff-products/${encodeURIComponent(productId)}/restore`, {method: 'PUT'});
+        await products();
+      } catch (error) {
+        alert('商品重新上架失敗：' + error.message);
+      }
+    };
+
+    let activeSupportId = null;
+    let supportTimer = null;
+    const supportList = document.querySelector('#support-conversations');
+    const supportError = document.querySelector('#support-error');
+    const supportBox = document.querySelector('#support-messages');
+    function showSupportError(message) {
+      supportError.textContent = message;
+      supportError.hidden = !message;
+    }
+    async function loadSupportConversations() {
+      const conversations = await call('api.php/support-conversations');
+      supportList.innerHTML = conversations.length ? conversations.map(conversation =>
+        `<button type="button" class="support-room${Number(conversation.conversation_id) === activeSupportId ? ' active' : ''}"
+          data-conversation-id="${Number(conversation.conversation_id)}">
+          <strong>${escapeHtml(conversation.customer_name)}</strong>
+          <small>${escapeHtml(conversation.customer_email)}</small>
+          <small>${escapeHtml(conversation.last_message || '尚無訊息')}</small>
+        </button>`
+      ).join('') : '<p>目前沒有客服對話。</p>';
+      if (!conversations.some(conversation => Number(conversation.conversation_id) === activeSupportId)) {
+        activeSupportId = conversations.length ? Number(conversations[0].conversation_id) : null;
+      }
+      if (activeSupportId !== null) {
+        const selected = conversations.find(conversation => Number(conversation.conversation_id) === activeSupportId);
+        document.querySelector('#support-title').textContent = selected
+          ? `${selected.customer_name}（${selected.customer_email}）` : '客服對話';
+        document.querySelector('#support-message-content').disabled = false;
+        document.querySelector('#support-message-form button').disabled = false;
+      } else {
+        document.querySelector('#support-title').textContent = '選擇一位用戶';
+        document.querySelector('#support-message-content').disabled = true;
+        document.querySelector('#support-message-form button').disabled = true;
+        supportBox.textContent = '目前沒有客服對話。';
+      }
+    }
+    async function loadSupportMessages() {
+      if (activeSupportId === null) return;
+      const conversationId = activeSupportId;
+      const messages = await call(`api.php/support-messages?conversation_id=${encodeURIComponent(conversationId)}`);
+      if (conversationId !== activeSupportId) return;
+      supportBox.innerHTML = messages.length ? messages.map(message =>
+        `<article class="chat-message ${Number(message.sender_id) === Number(activeSupportAdminId) ? 'mine' : 'other'}">
+          <small>${escapeHtml(message.sender_name)} · ${escapeHtml(formatTaipeiTime(message.sent_at))}</small>
+          <p>${escapeHtml(message.content)}</p></article>`
+      ).join('') : '<p class="conversation-empty">尚無訊息。</p>';
+      supportBox.scrollTop = supportBox.scrollHeight;
+    }
+    let activeSupportAdminId = null;
+    async function pollSupport() {
+      try {
+        await loadSupportConversations();
+        await loadSupportMessages();
+        showSupportError('');
+      } catch (error) {
+        showSupportError('客服聊天室同步失敗：' + error.message);
+      } finally {
+        supportTimer = setTimeout(pollSupport, 2500);
+      }
+    }
+    supportList.addEventListener('click', event => {
+      const button = event.target.closest('[data-conversation-id]');
+      if (!button) return;
+      activeSupportId = Number(button.dataset.conversationId);
+      loadSupportConversations().then(loadSupportMessages).catch(error => showSupportError(error.message));
+    });
+    document.querySelector('#support-message-form').onsubmit = async event => {
+      event.preventDefault();
+      if (activeSupportId === null) return;
+      const input = document.querySelector('#support-message-content');
+      const content = input.value.trim();
+      if (!content) return;
+      const button = event.currentTarget.querySelector('button[type="submit"]');
+      button.disabled = true;
+      try {
+        await call('api.php/support-messages', {
+          method: 'POST',
+          body: JSON.stringify({conversation_id: activeSupportId, content})
+        });
+        input.value = '';
+        await Promise.all([loadSupportConversations(), loadSupportMessages()]);
+        showSupportError('');
+      } catch (error) {
+        showSupportError('客服訊息傳送失敗：' + error.message);
+      } finally {
+        button.disabled = activeSupportId === null;
+      }
+    };
+
+    document.querySelector('#logout').onclick = () => {
+      sessionStorage.clear();
+      location.href = 'login.html';
+    };
+    document.querySelector('#reload-products').onclick = products;
+    users().catch(error => { document.querySelector('#users').textContent = '會員載入失敗：' + error.message; });
+    products();
+    call('api.php/users').then(user => {
+      activeSupportAdminId = Number(user.user_id);
+      return pollSupport();
+    }).catch(error => showSupportError('客服聊天室啟動失敗：' + error.message));
+    window.addEventListener('beforeunload', () => clearTimeout(supportTimer));
+  </script>
+</body>
+</html>

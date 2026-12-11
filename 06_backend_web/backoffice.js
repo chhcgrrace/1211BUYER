@@ -72,7 +72,18 @@
 
   function when(value) {
     if (!value) return '—';
-    return String(value).replace('T', ' ').slice(0, 19);
+    var text = String(value).trim();
+    if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}/.test(text)) {
+      text = text.replace(' ', 'T');
+      if (!/[zZ]|[+-]\d{2}:\d{2}$/.test(text)) text += '+08:00';
+    }
+    var date = new Date(text);
+    if (isNaN(date.getTime())) return String(value).replace('T', ' ').slice(0, 19);
+    return date.toLocaleString('zh-TW', {
+      timeZone: 'Asia/Taipei',
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false
+    });
   }
 
   function $(id) { return document.getElementById(id); }

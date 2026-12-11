@@ -48,6 +48,12 @@
     "web": {},
     "plugins": [
       [
+        "expo-image-picker",
+        {
+          "photosPermission": "需要存取相簿以上傳商品圖片。"
+        }
+      ],
+      [
         "expo-build-properties",
         {
           "android": {

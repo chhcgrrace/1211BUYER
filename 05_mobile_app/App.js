@@ -1,121 +1,312 @@
 import React,{useCallback,useEffect,useRef,useState} from 'react';
-import {ActivityIndicator,Alert,Button,FlatList,Pressable,SafeAreaView,StyleSheet,Text,TextInput,View} from 'react-native';
+import {ActivityIndicator,Alert,Button,FlatList,Image,Pressable,SafeAreaView,ScrollView,StyleSheet,Text,TextInput,View} from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as ImagePicker from 'expo-image-picker';
 
 const DEFAULT_API='http://107.22.16.147/第3組_白鵝交易平台/06_backend_web/api.php';
 const URL_KEY='@whitegoose/api_url';
+const TOKEN_KEY='@whitegoose/token';
+const USER_KEY='@whitegoose/user';
 let API=DEFAULT_API,token=null;
 
-async function api(path,options={}) {
-  const headers={'Content-Type':'application/json'};
-  if(token)headers.Authorization='Bearer '+token;
-  const r=await fetch(API+path,{...options,headers:{...headers,...options.headers},body:options.body?JSON.stringify(options.body):undefined});
-  const d=await r.json();
-  if(!r.ok)throw new Error(d.message||'請求失敗');
-  return d;
+function formatTaipeiTime(value){
+  if(!value)return '—';
+  let text=String(value).trim();
+  if(/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(text))text=text.replace(' ','T')+'+08:00';
+  const date=new Date(text);
+  if(Number.isNaN(date.getTime()))return text;
+  return date.toLocaleString('zh-TW',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
+}
+
+async function api(path,options={}){
+  const headers={};
+  if(!(options.body instanceof FormData))headers['Content-Type']='application/json';
+  if(token){
+    headers.Authorization='Bearer '+token;
+    headers['X-Auth-Token']=token;
+  }
+  let body=options.body;
+  if(body&&typeof body==='object'&&! (body instanceof FormData))body=JSON.stringify(body);
+  const r=await fetch(API+path,{...options,headers:{...headers,...options.headers},body});
+  const text=await r.text();
+  let data;
+  try{data=text?JSON.parse(text):{};}catch{throw new Error(`伺服器回傳非 JSON（HTTP ${r.status}）`);}
+  if(!r.ok)throw new Error(data.message||'請求失敗');
+  return data;
+}
+
+function Header({title,onBack,actionTitle,onAction,actionDisabled=false}){
+  return <View style={s.toolbar}><Button title="返回" onPress={onBack}/><Text style={s.title}>{title}</Text>{actionTitle?<Button title={actionTitle} onPress={onAction} disabled={actionDisabled}/>:null}</View>;
 }
 
 function Login({onLogin}){
-  const [email,setEmail]=useState('');
-  const [password,setPassword]=useState('');
-  const [url,setUrl]=useState(API);
-  const [busy,setBusy]=useState(false);
+  const [email,setEmail]=useState(''),[password,setPassword]=useState('');
+  const [username,setUsername]=useState(''),[confirmation,setConfirmation]=useState('');
+  const [url,setUrl]=useState(API),[busy,setBusy]=useState(false),[register,setRegister]=useState(false);
   const submit=async()=>{
     setBusy(true);
-    try{API=url.replace(/\/+$/,'');await AsyncStorage.setItem(URL_KEY,API);const d=await api('/users?action=login',{method:'POST',body:{email,password}});token=d.token;onLogin(d.user);}catch(e){Alert.alert('登入失敗',e.message);}finally{setBusy(false);}
+    try{
+      API=url.replace(/\/+$/,'');
+      await AsyncStorage.setItem(URL_KEY,API);
+      if(register){
+        if(password!==confirmation)throw new Error('兩次輸入的密碼不一致');
+        await api('/users',{method:'POST',body:{username,email,password,password_confirmation:confirmation}});
+        setRegister(false);setPassword('');setConfirmation('');
+        Alert.alert('註冊成功','請使用新帳號登入');
+        return;
+      }
+      const d=await api('/users?action=login',{method:'POST',body:{email,password}});
+      token=d.token;
+      await AsyncStorage.multiSet([[TOKEN_KEY,d.token],[USER_KEY,JSON.stringify(d.user)]]);
+      onLogin(d.user);
+    }catch(e){Alert.alert(register?'註冊失敗':'登入失敗',e.message);}
+    finally{setBusy(false);}
   };
-  return <SafeAreaView style={s.center}><Text style={s.brand}>白鵝(buyer)</Text><Text style={s.sub}>動漫周邊交易平台</Text><TextInput style={s.input} value={url} onChangeText={setUrl} autoCapitalize="none"/><TextInput style={s.input} value={email} onChangeText={setEmail} autoCapitalize="none" placeholder="Email"/><TextInput style={s.input} value={password} onChangeText={setPassword} secureTextEntry placeholder="密碼"/> {busy?<ActivityIndicator/>:<Button title="登入" onPress={submit}/>}</SafeAreaView>;
+  return <SafeAreaView style={s.center}>
+    <Text style={s.brand}>白鵝(buyer)</Text><Text style={s.sub}>動漫周邊交易平台</Text>
+    {register?<TextInput style={s.input} value={username} onChangeText={setUsername} placeholder="使用者名稱" maxLength={50}/>:null}
+    <TextInput style={s.input} value={url} onChangeText={setUrl} autoCapitalize="none"/>
+    <TextInput style={s.input} value={email} onChangeText={setEmail} autoCapitalize="none" keyboardType="email-address" placeholder="Email"/>
+    <TextInput style={s.input} value={password} onChangeText={setPassword} secureTextEntry placeholder={register?'設定密碼（至少 6 個字元）':'密碼'}/>
+    {register?<TextInput style={s.input} value={confirmation} onChangeText={setConfirmation} secureTextEntry placeholder="再次輸入密碼"/>:null}
+    {busy?<ActivityIndicator/>:<><Button title={register?'建立帳號':'登入'} onPress={submit}/><Pressable style={s.linkButton} onPress={()=>setRegister(v=>!v)}><Text style={s.linkText}>{register?'已有帳號？返回登入':'還沒有帳號？立即註冊'}</Text></Pressable></>}
+  </SafeAreaView>;
 }
 
-function Products({onCart,onChat,onWishes,onInventory,onLogout}){
-  const [items,setItems]=useState([]),[offset,setOffset]=useState(0),[loading,setLoading]=useState(false),[done,setDone]=useState(false);
+function ProductDetail({product,onBack,onAdded}){
+  const add=async()=>{try{await api('/cart',{method:'POST',body:{product_id:product.product_id,quantity:1}});Alert.alert('購物車','已加入');onAdded?.();}catch(e){Alert.alert('加入失敗',e.message)}};
+  const base=API.replace(/\/api\.php$/,'');
+  return <SafeAreaView style={s.flex}><Header title="商品詳情" onBack={onBack}/><ScrollView contentContainerStyle={s.content}>
+    {product.image_path?<Image source={{uri:base+'/'+String(product.image_path).replace(/^\/+/,'')}} style={s.productImage} resizeMode="cover"/>:<View style={s.imagePlaceholder}><Text style={s.muted}>無商品圖片</Text></View>}
+    <Text style={s.detailTitle}>{product.title}</Text><Text style={s.muted}>{product.series_name||''}{product.character_name?' / '+product.character_name:''}</Text>
+    {product.description?<Text style={s.description}>{product.description}</Text>:null}<Text>賣家：{product.seller_name}</Text><Text>賣家庫存：{product.stock_quantity} 件</Text>
+    {product.required_products?<View style={s.bundleNotice}><Text style={s.bundleTitle}>綁物商品</Text><Text>結帳時必須同時購買：{product.required_products}</Text></View>:null}
+    <Text style={s.price}>NT$ {product.price}</Text><Button title={Number(product.stock_quantity)>0?'加入購物車':'已售完'} disabled={Number(product.stock_quantity)<1} onPress={add}/>
+  </ScrollView></SafeAreaView>;
+}
+
+function Products({onCart,onChat,onWishes,onInventory,onOrders,onPurchaseHistory,onLogout}){
+  const [items,setItems]=useState([]),[offset,setOffset]=useState(0),[loading,setLoading]=useState(false),[done,setDone]=useState(false),[detail,setDetail]=useState(null);
   const load=useCallback(async(reset=false)=>{
-    if(loading||done&&!reset)return;setLoading(true);
+    if(loading||done&&!reset)return;
+    setLoading(true);
     try{const at=reset?0:offset;const d=await api(`/products?limit=20&offset=${at}`);const list=Array.isArray(d)?d:[];setItems(reset?list:[...items,...list]);setOffset(at+list.length);if(list.length<20)setDone(true);}catch(e){Alert.alert('載入失敗',e.message);}finally{setLoading(false);}
   },[loading,done,offset,items]);
   useEffect(()=>{load(true)},[]);
   const refresh=()=>{setDone(false);load(true)};
-  const add=async(productId)=>{try{await api('/cart',{method:'POST',body:{product_id:productId,quantity:1}});Alert.alert('購物車','已加入');}catch(e){Alert.alert('加入失敗',e.message)}};
-  return <SafeAreaView style={s.flex}><View style={s.toolbar}><Text style={s.title}>商品列表</Text><Button title="我的庫存" onPress={onInventory}/><Button title="購物車" onPress={onCart}/><Button title="許願池" onPress={onWishes}/><Button title="客服" onPress={onChat}/><Button title="登出" onPress={onLogout}/></View><FlatList data={items} keyExtractor={p=>String(p.product_id)} refreshing={loading} onRefresh={refresh} onEndReached={()=>load(false)} onEndReachedThreshold={0.5} contentContainerStyle={{padding:12}} renderItem={({item})=><View style={s.card}><Text style={s.cardTitle}>{item.title}</Text><Text>{item.series_name||''} / {item.character_name||''}</Text><Text>賣家：{item.seller_name}</Text>{item.required_products?<View style={s.bundleNotice}><Text style={s.bundleTitle}>綁物商品</Text><Text>結帳時必須同時購買：{item.required_products}</Text></View>:null}<Text style={s.price}>NT$ {item.price}</Text><Text>賣家庫存：{item.stock_quantity} 件</Text><Button title={Number(item.stock_quantity)>0?'加入購物車':'已售完'} disabled={Number(item.stock_quantity)<1} onPress={()=>add(item.product_id)}/></View>} ListFooterComponent={loading?<ActivityIndicator/>:null}/></SafeAreaView>;
-}
-
-function Inventory({onBack}){
-  const [rows,setRows]=useState([]),[loading,setLoading]=useState(false);
-  const load=useCallback(async()=>{setLoading(true);try{const d=await api('/inventory');setRows(Array.isArray(d)?d:[]);}catch(e){Alert.alert('庫存載入失敗',e.message);}finally{setLoading(false);}},[]);
-  useEffect(()=>{load()},[load]);
-  return <SafeAreaView style={s.flex}><View style={s.toolbar}><Button title="返回" onPress={onBack}/><Text style={s.title}>我的庫存</Text></View><FlatList data={rows} keyExtractor={item=>String(item.product_id)} refreshing={loading} onRefresh={load} contentContainerStyle={{padding:12}} renderItem={({item})=><View style={s.card}><Text style={s.cardTitle}>{item.title}</Text><Text>{item.series_name||''} / {item.character_name||''}</Text><Text>目前庫存：{Number(item.stock_quantity)} 件</Text><Text>狀態：{item.stock_status}</Text></View>} ListEmptyComponent={loading?<ActivityIndicator/>:<Text style={s.empty}>目前沒有庫存商品</Text>}/></SafeAreaView>;
-}
-
-function Cart({onBack}){
-  const [rows,setRows]=useState([]),[loading,setLoading]=useState(false),[updatingCartId,setUpdatingCartId]=useState(null);
-  const load=useCallback(async()=>{setLoading(true);try{const d=await api('/cart');setRows(Array.isArray(d)?d:[]);}catch(e){Alert.alert('購物車',e.message);}finally{setLoading(false);} },[]);
-  useEffect(()=>{load()},[load]);
-  const totalAmount=rows.reduce((total,item)=>total+Math.round(Number(item.price)*100)*Number(item.quantity),0)/100;
-  const changeQuantity=async(item,change)=>{
-    if(updatingCartId!==null)return;
-    const quantity=Number(item.quantity)+change;
-    if(quantity<1||quantity>Number(item.stock_quantity))return;
-    setUpdatingCartId(item.cart_id);
-    try{
-      await api('/cart',{method:'PUT',body:{cart_id:item.cart_id,quantity}});
-      setRows(current=>current.map(row=>String(row.cart_id)===String(item.cart_id)?{...row,quantity}:row));
-    }catch(e){Alert.alert('更新數量失敗',e.message);}
-    finally{setUpdatingCartId(null);}
-  };
-  const remove=(item)=>Alert.alert('刪除購物車商品','確定要移除「'+item.title+'」嗎？',[{text:'取消',style:'cancel'},{text:'刪除',style:'destructive',onPress:async()=>{try{await api(`/cart?cart_id=${encodeURIComponent(item.cart_id)}`,{method:'DELETE'});setRows(current=>current.filter(row=>String(row.cart_id)!==String(item.cart_id)));}catch(e){Alert.alert('刪除失敗',e.message);}}}]);
-  const checkout=async()=>{try{const d=await api('/orders',{method:'POST',body:{}});setRows([]);Alert.alert('下單成功','訂單 '+d.order_id+'，總額 NT$ '+d.total_amount);}catch(e){Alert.alert('結帳失敗',e.message)}};
+  const open=async item=>{try{const d=await api(`/products/${item.product_id}`);setDetail(d);}catch(e){Alert.alert('商品詳情載入失敗',e.message)}};
+  if(detail)return <ProductDetail product={detail} onBack={()=>setDetail(null)} onAdded={refresh}/>;
   return <SafeAreaView style={s.flex}>
-    <View style={s.toolbar}><Button title="返回" onPress={onBack}/><Text style={s.title}>購物車</Text></View>
-    {loading?<ActivityIndicator style={s.flex}/>:<FlatList style={s.flex} data={rows} keyExtractor={r=>String(r.cart_id)} contentContainerStyle={s.cartList} renderItem={({item})=>{
-      const quantity=Number(item.quantity),stock=Number(item.stock_quantity),updating=updatingCartId!==null;
-      return <View style={s.cartRow}>
-        <View style={s.cartDetails}>
-          <Text style={s.cardTitle}>{item.title}</Text>
-          <Text>單價：NT$ {item.price}</Text>
-          <View style={s.quantityControls}>
-            <Pressable accessibilityRole="button" accessibilityLabel={'減少 '+item.title+' 數量'} disabled={updating||quantity<=1} style={[s.quantityButton,(updating||quantity<=1)&&s.quantityButtonDisabled]} onPress={()=>changeQuantity(item,-1)}><Text style={s.quantityButtonText}>-</Text></Pressable>
-            <Text style={s.quantityValue}>數量：{quantity}</Text>
-            <Pressable accessibilityRole="button" accessibilityLabel={'增加 '+item.title+' 數量'} disabled={updating||quantity>=stock} style={[s.quantityButton,(updating||quantity>=stock)&&s.quantityButtonDisabled]} onPress={()=>changeQuantity(item,1)}><Text style={s.quantityButtonText}>+</Text></Pressable>
-          </View>
-        </View>
-        <Pressable accessibilityRole="button" accessibilityLabel={'刪除 '+item.title} disabled={updating} style={[s.removeButton,updating&&s.quantityButtonDisabled]} onPress={()=>remove(item)}><Text style={s.removeButtonText}>刪除</Text></Pressable>
-      </View>;
-    }} ListEmptyComponent={<Text style={s.empty}>購物車是空的</Text>}/>}
-    <View style={s.cartFooter}>
-      <Text style={s.cartTotal}>{loading?'總金額：計算中…':'總金額：NT$ '+totalAmount.toLocaleString('zh-TW',{maximumFractionDigits:2})}</Text>
-      <Button title="結帳" onPress={checkout} disabled={loading||rows.length===0||updatingCartId!==null}/>
-    </View>
+    <View style={s.toolbar}><Text style={s.title}>商品列表</Text><Button title="購物車" onPress={onCart}/><Button title="登出" onPress={onLogout}/></View>
+    <View style={s.navRow}><Button title="我的庫存" onPress={onInventory}/><Button title="訂單管理" onPress={onOrders}/><Button title="購買紀錄" onPress={onPurchaseHistory}/></View>
+    <View style={s.navRow}><Button title="許願池" onPress={onWishes}/><Button title="留言" onPress={onChat}/></View>
+    <FlatList data={items} keyExtractor={p=>String(p.product_id)} refreshing={loading} onRefresh={refresh} onEndReached={()=>load(false)} onEndReachedThreshold={0.5} contentContainerStyle={s.content}
+      renderItem={({item})=><Pressable style={s.card} onPress={()=>open(item)}><Text style={s.cardTitle}>{item.title}</Text><Text>{item.series_name||''}{item.character_name?' / '+item.character_name:''}</Text><Text>賣家：{item.seller_name}</Text>{item.required_products?<View style={s.bundleNotice}><Text style={s.bundleTitle}>綁物商品</Text><Text>結帳時必須同時購買：{item.required_products}</Text></View>:null}<Text style={s.price}>NT$ {item.price}</Text><Text>賣家庫存：{item.stock_quantity} 件</Text></Pressable>}
+      ListFooterComponent={loading?<ActivityIndicator/>:null} ListEmptyComponent={<Text style={s.empty}>目前沒有商品</Text>}/>
   </SafeAreaView>;
 }
 
-function Wishes({onBack,onChat,userId}){
-  const [rows,setRows]=useState([]),[text,setText]=useState('');
-  const load=useCallback(async()=>{try{const d=await api('/wishes');setRows(Array.isArray(d)?d:[]);}catch(e){Alert.alert('許願池',e.message)}},[]);
-  useEffect(()=>{load()},[load]);
-  const post=async()=>{if(!text.trim())return;try{await api('/wishes',{method:'POST',body:{description:text,trade_type:'求換'}});setText('');load();}catch(e){Alert.alert('發布失敗',e.message)}};
-  const remove=wishId=>Alert.alert('刪除留言','確定要刪除這則留言嗎？',[{text:'取消',style:'cancel'},{text:'刪除',style:'destructive',onPress:async()=>{try{await api(`/wishes?wish_id=${encodeURIComponent(wishId)}`,{method:'DELETE'});await load();}catch(e){Alert.alert('刪除失敗',e.message)}}}]);
-  return <SafeAreaView style={s.flex}><View style={s.toolbar}><Button title="返回" onPress={onBack}/><Text style={s.title}>換物 / 許願池</Text></View><View style={s.row}><TextInput style={[s.input,{flex:1}]} value={text} onChangeText={setText} placeholder="我想交換..."/><Button title="發布" onPress={post}/></View><FlatList data={rows} keyExtractor={r=>String(r.wish_id)} renderItem={({item})=><View style={s.card}><Text style={s.cardTitle}>{item.trade_type} · {item.status}</Text><Text>{item.description}</Text><Text>發布者：{item.username}</Text><Button title="開啟私訊" onPress={onChat}/>{Number(item.user_id)===Number(userId)?<Button title="刪除留言" color="#b42318" onPress={()=>remove(item.wish_id)}/>:null}</View>}/></SafeAreaView>;
+function Inventory({onBack,onOrders}){
+  const [rows,setRows]=useState([]),[loading,setLoading]=useState(false),[listing,setListing]=useState(false);
+  const [title,setTitle]=useState(''),[description,setDescription]=useState(''),[price,setPrice]=useState(''),[quantity,setQuantity]=useState('1'),[series,setSeries]=useState([]),[characters,setCharacters]=useState([]),[seriesId,setSeriesId]=useState(''),[characterId,setCharacterId]=useState(''),[image,setImage]=useState(null),[submitting,setSubmitting]=useState(false);
+  const load=useCallback(async()=>{setLoading(true);try{const d=await api('/inventory');setRows(Array.isArray(d)?d:[]);}catch(e){Alert.alert('庫存載入失敗',e.message);}finally{setLoading(false);}},[]);
+  useEffect(()=>{load();api('/series').then(setSeries).catch(()=>{});},[load]);
+  const loadCharacters=async(id)=>{setSeriesId(id);setCharacterId('');if(!id){setCharacters([]);return;}try{setCharacters(await api(`/characters?series_id=${encodeURIComponent(id)}`));}catch(e){Alert.alert('角色載入失敗',e.message)}};
+  const restore=async productId=>{try{await api(`/products/${productId}/restore`,{method:'PUT'});await load();}catch(e){Alert.alert('恢復上架失敗',e.message)}};
+  const delist=productId=>Alert.alert('下架商品','自行下架後，其他買家將無法在商品頁查看或購買此商品，且商品會從其他買家的購物車中移除。確定要下架嗎？',[{text:'取消',style:'cancel'},{text:'下架',style:'destructive',onPress:async()=>{try{await api(`/products/${productId}`,{method:'PUT'});await load();}catch(e){Alert.alert('商品下架失敗',e.message)}}}]);
+  const pickImage=async()=>{const result=await ImagePicker.launchImageLibraryAsync({mediaTypes:['images'],quality:0.8});if(!result.canceled)setImage(result.assets[0]);};
+  const submitListing=async()=>{
+    if(!title.trim()||!price||Number(price)<=0)return Alert.alert('資料不完整','請輸入商品名稱與有效價格');
+    setSubmitting(true);
+    try{
+      const form=new FormData();form.append('title',title.trim());form.append('description',description.trim());form.append('price',price);form.append('stock_quantity',quantity);form.append('series_id',seriesId);form.append('character_id',characterId);
+      if(image)form.append('image',{uri:image.uri,name:image.fileName||'product.jpg',type:image.mimeType||'image/jpeg'});
+      await api('/products',{method:'POST',body:form});
+      setTitle('');setDescription('');setPrice('');setQuantity('1');setSeriesId('');setCharacterId('');setImage(null);setListing(false);await load();Alert.alert('上架成功','商品已刊登');
+    }catch(e){Alert.alert('商品上架失敗',e.message);}finally{setSubmitting(false);}
+  };
+  return <SafeAreaView style={s.flex}><Header title="我的庫存" onBack={onBack} actionTitle={listing?'收起表單':'商品上架'} onAction={()=>setListing(v=>!v)}/><View style={s.navRow}><Button title="重新整理" onPress={load}/><Button title="訂單管理" onPress={onOrders}/></View>
+    {listing?<ScrollView style={s.listingForm} keyboardShouldPersistTaps="handled"><TextInput style={s.input} value={title} onChangeText={setTitle} placeholder="商品名稱"/><TextInput style={[s.input,s.textArea]} value={description} onChangeText={setDescription} placeholder="商品描述（選填）" multiline/><Text style={s.label}>作品（選填）</Text><View style={s.optionRow}>{[{series_id:'',series_name:'未指定作品'},...series].map(item=><Pressable key={String(item.series_id)} style={[s.optionChip,seriesId===String(item.series_id)&&s.optionChipActive]} onPress={()=>loadCharacters(String(item.series_id))}><Text>{item.series_name}</Text></Pressable>)}</View>
+      {seriesId?<><Text style={s.label}>角色（選填）</Text><View style={s.optionRow}>{[{character_id:'',character_name:'未指定角色'},...characters].map(item=><Pressable key={String(item.character_id)} style={[s.optionChip,characterId===String(item.character_id)&&s.optionChipActive]} onPress={()=>setCharacterId(String(item.character_id))}><Text>{item.character_name}</Text></Pressable>)}</View></>:null}
+      <Button title={image?'重新選擇圖片':'選擇商品圖片'} onPress={pickImage}/>{image?<Image source={{uri:image.uri}} style={s.selectedImage}/>:null}<TextInput style={s.input} value={price} onChangeText={setPrice} placeholder="價格（NT$）" keyboardType="decimal-pad"/><TextInput style={s.input} value={quantity} onChangeText={setQuantity} placeholder="庫存數量" keyboardType="number-pad"/><Button title={submitting?'上架中…':'送出上架'} onPress={submitListing} disabled={submitting}/></ScrollView>:null}
+    <FlatList data={rows} keyExtractor={item=>String(item.product_id)} refreshing={loading} onRefresh={load} contentContainerStyle={s.content} renderItem={({item})=><View style={s.card}><Text style={s.cardTitle}>{item.title}</Text><Text>{item.series_name||''}{item.character_name?' / '+item.character_name:''}</Text><Text>目前庫存：{Number(item.stock_quantity)} 件</Text><Text>上架時間：{formatTaipeiTime(item.created_at)}</Text><Text>狀態：{item.stock_status}{item.delisting_reason==='admin'?'（管理員強制下架）':item.delisting_reason==='seller'?'（自行下架）':''}</Text>{item.stock_status==='販售中'?<Button title="下架" color="#b42318" onPress={()=>delist(item.product_id)}/>:null}{item.stock_status==='已下架'&&item.delisting_reason==='seller'&&item.stock_status_before_delisting==='販售中'&&Number(item.stock_quantity)>0?<Button title="恢復上架" onPress={()=>restore(item.product_id)}/>:null}{item.stock_status==='已下架'&&item.delisting_reason==='admin'?<Text>管理員強制下架，無法自行恢復。</Text>:null}</View>}/>
+  </SafeAreaView>;
 }
 
-function Chat({onBack,userId}){
-  const [room,setRoom]=useState(1),[messages,setMessages]=useState([]),[text,setText]=useState('');
-  const timer=useRef(null);
-  const load=useCallback(async()=>{try{const d=await api(`/messages?room_id=${room}`);setMessages(Array.isArray(d)?d:[]);}catch(e){}},[room]);
-  useEffect(()=>{load();timer.current=setInterval(load,2000);return()=>clearInterval(timer.current)},[load]);
-  const send=async()=>{if(!text.trim())return;try{await api(`/messages?room_id=${room}`,{method:'POST',body:{receiver_id:1,content:text}});setText('');load();}catch(e){Alert.alert('訊息失敗',e.message)}};
-  return <SafeAreaView style={s.flex}><View style={s.toolbar}><Button title="返回" onPress={onBack}/><Text style={s.title}>即時客服 / 私訊</Text></View><FlatList data={messages} keyExtractor={m=>String(m.message_id)} renderItem={({item})=><View style={s.chat}><Text>{item.content}</Text></View>}/><View style={s.row}><TextInput style={[s.input,{flex:1}]} value={text} onChangeText={setText} placeholder="輸入訊息"/><Button title="送出" onPress={send}/></View></SafeAreaView>;
+function Cart({onBack,onChanged}){
+  const [rows,setRows]=useState([]),[loading,setLoading]=useState(false),[updating,setUpdating]=useState(null);
+  const load=useCallback(async()=>{setLoading(true);try{const data=await api('/cart');setRows(Array.isArray(data)?data:[]);}catch(e){Alert.alert('購物車',e.message);}finally{setLoading(false)}},[]);
+  useEffect(()=>{load()},[load]);
+  const total=rows.reduce((sum,item)=>sum+Math.round(Number(item.price)*100)*Number(item.quantity),0)/100;
+  const change=async(item,delta)=>{const quantity=Number(item.quantity)+delta;if(updating!==null||quantity<1||quantity>Number(item.stock_quantity))return;setUpdating(item.cart_id);try{await api('/cart',{method:'PUT',body:{cart_id:item.cart_id,quantity}});await load();}catch(e){Alert.alert('更新失敗',e.message)}finally{setUpdating(null)}};
+  const remove=item=>Alert.alert('刪除購物車商品','確定要移除「'+item.title+'」嗎？',[{text:'取消',style:'cancel'},{text:'刪除',style:'destructive',onPress:async()=>{try{await api(`/cart?cart_id=${encodeURIComponent(item.cart_id)}`,{method:'DELETE'});await load();onChanged?.();}catch(e){Alert.alert('刪除失敗',e.message)}}}]);
+  const checkout=async()=>{try{const d=await api('/orders',{method:'POST',body:{}});await load();onChanged?.();Alert.alert('訂單建立成功','訂單 '+d.order_id+'，總額 NT$ '+d.total_amount);}catch(e){Alert.alert('結帳失敗',e.message)}};
+  return <SafeAreaView style={s.flex}><Header title="購物車" onBack={onBack}/>{loading?<ActivityIndicator style={s.flex}/>:<FlatList data={rows} keyExtractor={r=>String(r.cart_id)} contentContainerStyle={s.content} renderItem={({item})=>{const quantity=Number(item.quantity),stock=Number(item.stock_quantity);return <View style={s.cartRow}><View style={{flex:1}}><Text style={s.cardTitle}>{item.title}</Text><Text>單價：NT$ {item.price}</Text><View style={s.quantityControls}><Pressable style={[s.quantityButton,quantity<=1&&s.disabled]} onPress={()=>change(item,-1)}><Text style={s.quantityButtonText}>-</Text></Pressable><Text style={s.quantityValue}>數量：{quantity}</Text><Pressable style={[s.quantityButton,quantity>=stock&&s.disabled]} onPress={()=>change(item,1)}><Text style={s.quantityButtonText}>+</Text></Pressable></View></View><Pressable style={s.removeButton} onPress={()=>remove(item)}><Text style={s.removeButtonText}>刪除</Text></Pressable></View>}} ListEmptyComponent={<Text style={s.empty}>購物車是空的</Text>}/>}<View style={s.cartFooter}><Text style={s.cartTotal}>總金額：NT$ {total.toLocaleString('zh-TW',{maximumFractionDigits:2})}</Text><Button title="結帳" onPress={checkout} disabled={loading||rows.length===0||updating!==null}/></View></SafeAreaView>;
+}
+
+function PurchaseHistory({onBack}){
+  const [rows,setRows]=useState([]),[loading,setLoading]=useState(false);
+  const load=useCallback(async()=>{setLoading(true);try{setRows(await api('/orders'));}catch(e){Alert.alert('購買紀錄載入失敗',e.message)}finally{setLoading(false)}},[]);
+  useEffect(()=>{load()},[load]);
+  return <SafeAreaView style={s.flex}><Header title="購買紀錄" onBack={onBack} actionTitle="重新整理" onAction={load}/><FlatList refreshing={loading} onRefresh={load} data={rows} keyExtractor={o=>String(o.order_id)} contentContainerStyle={s.content} renderItem={({item})=><View style={s.card}><Text style={s.cardTitle}>訂單 #{item.order_id}</Text><Text>下單時間：{formatTaipeiTime(item.created_at)}</Text><Text>訂單金額：NT$ {item.total_amount}</Text><Text>付款狀態：{item.payment_status}</Text><Text>出貨狀態：{item.shipping_status}</Text>{item.items.map(i=><Text key={String(i.order_item_id)}>{i.title} × {i.quantity}（NT$ {i.price_at_purchase}，小計 NT$ {i.line_total}）</Text>)}</View>}/></SafeAreaView>;
+}
+
+function SellerOrders({onBack}){
+  const [rows,setRows]=useState([]),[loading,setLoading]=useState(false);
+  const load=useCallback(async()=>{setLoading(true);try{setRows(await api('/seller-orders'));}catch(e){Alert.alert('訂單載入失敗',e.message)}finally{setLoading(false)}},[]);
+  useEffect(()=>{load()},[load]);
+  return <SafeAreaView style={s.flex}><Header title="訂單管理" onBack={onBack} actionTitle="重新整理" onAction={load}/><FlatList refreshing={loading} onRefresh={load} data={rows} keyExtractor={o=>String(o.order_id)} contentContainerStyle={s.content} renderItem={({item})=><View style={s.card}><Text style={s.cardTitle}>訂單 #{item.order_id}</Text><Text>買家：{item.buyer_name}</Text><Text>下單時間：{formatTaipeiTime(item.created_at)}</Text><Text>付款狀態：{item.payment_status}</Text><Text>出貨狀態：{item.shipping_status}</Text>{item.items.map(i=><Text key={String(i.product_id)+'-'+i.title}>{i.title} × {i.quantity}（單價 NT$ {i.price_at_purchase}，小計 NT$ {i.line_total}）</Text>)}</View>}/></SafeAreaView>;
+}
+
+function Wishes({onBack,onPrivateChat,userId}){
+  const [rows,setRows]=useState([]),[text,setText]=useState(''),[tradeType,setTradeType]=useState('求換'),[loading,setLoading]=useState(false);
+  const load=useCallback(async()=>{setLoading(true);try{setRows(await api('/wishes'));}catch(e){Alert.alert('許願池',e.message)}finally{setLoading(false)}},[]);
+  useEffect(()=>{load()},[load]);
+  const post=async()=>{if(!text.trim())return;try{await api('/wishes',{method:'POST',body:{description:text,trade_type:tradeType}});setText('');await load();}catch(e){Alert.alert('發布失敗',e.message)}};
+  const remove=wishId=>Alert.alert('刪除留言','確定要刪除這則留言嗎？',[{text:'取消',style:'cancel'},{text:'刪除',style:'destructive',onPress:async()=>{try{await api(`/wishes?wish_id=${encodeURIComponent(wishId)}`,{method:'DELETE'});await load();}catch(e){Alert.alert('刪除失敗',e.message)}}}]);
+  return <SafeAreaView style={s.flex}><Header title="換物 / 許願池" onBack={onBack} actionTitle="重新整理" onAction={load}/><View style={s.row}><TextInput style={[s.input,{flex:1}]} value={text} onChangeText={setText} placeholder="我想交換..."/><Button title="發布" onPress={post}/></View><View style={s.optionRow}><Pressable style={[s.optionChip,tradeType==='求換'&&s.optionChipActive]} onPress={()=>setTradeType('求換')}><Text>求換</Text></Pressable><Pressable style={[s.optionChip,tradeType==='求購'&&s.optionChipActive]} onPress={()=>setTradeType('求購')}><Text>求購</Text></Pressable></View>
+    <FlatList refreshing={loading} onRefresh={load} data={rows} keyExtractor={r=>String(r.wish_id)} contentContainerStyle={s.content} renderItem={({item})=><View style={s.card}><Text style={s.cardTitle}>{item.trade_type} · {item.status}</Text><Text>{item.description}</Text><Text>發布者：{item.username}</Text>{item.target_series_id?<Text>作品編號：{item.target_series_id}</Text>:null}<View style={s.navRow}><Button title="聯繫" onPress={()=>onPrivateChat(item.user_id)}/>{Number(item.user_id)===Number(userId)?<Button title="刪除留言" color="#b42318" onPress={()=>remove(item.wish_id)}/>:null}</View></View>}/></SafeAreaView>;
+}
+
+function PrivateChat({onBack,initialPartnerId}){
+  const [conversations,setConversations]=useState([]),[active,setActive]=useState(null),[partner,setPartner]=useState(''),[messages,setMessages]=useState([]),[text,setText]=useState(''),[error,setError]=useState('');
+  const loadConversations=useCallback(async()=>{try{const d=await api('/conversations');setConversations(Array.isArray(d)?d:[]);return d;}catch(e){setError(e.message);return[]}},[]);
+  const loadMessages=useCallback(async(roomId=active?.room_id)=>{if(!roomId)return;try{setMessages(await api(`/messages?room_id=${roomId}`));setError('');}catch(e){setError(e.message)}},[active]);
+  useEffect(()=>{(async()=>{await loadConversations();if(initialPartnerId){try{const d=await api('/conversations',{method:'POST',body:{user_id:initialPartnerId}});setActive({room_id:d.room_id});setPartner(d.partner_name);await loadMessages(d.room_id);}catch(e){setError(e.message)}}})();},[]);
+  useEffect(()=>{if(!active)return;loadMessages(active.room_id);const timer=setInterval(()=>loadMessages(active.room_id),2000);return()=>clearInterval(timer)},[active,loadMessages]);
+  const select=async c=>{setActive({room_id:c.room_id});setPartner(c.partner_name);await loadMessages(c.room_id);};
+  const send=async()=>{if(!text.trim()||!active)return;try{await api('/messages',{method:'POST',body:{room_id:active.room_id,content:text.trim()}});setText('');await Promise.all([loadMessages(active.room_id),loadConversations()]);}catch(e){Alert.alert('訊息失敗',e.message)}};
+  return <SafeAreaView style={s.flex}><Header title={partner||'留言'} onBack={onBack}/>{error?<Text style={s.errorText}>{error}</Text>:null}<View style={s.chatLayout}><FlatList horizontal data={conversations} keyExtractor={c=>String(c.room_id)} contentContainerStyle={s.conversationStrip} renderItem={({item})=><Pressable style={[s.conversationChip,active?.room_id===item.room_id&&s.optionChipActive]} onPress={()=>select(item)}><Text style={s.cardTitle}>{item.partner_name}</Text><Text numberOfLines={1}>{item.last_message||'尚無訊息'}</Text></Pressable>}/><FlatList style={s.flex} data={messages} keyExtractor={m=>String(m.message_id)} contentContainerStyle={s.content} renderItem={({item})=><View style={s.chat}><Text>{item.sender_name} · {formatTaipeiTime(item.sent_at)}</Text><Text>{item.content}</Text></View>} ListEmptyComponent={<Text style={s.empty}>開始與對方聊天吧！</Text>}/></View><View style={s.row}><TextInput style={[s.input,{flex:1}]} value={text} onChangeText={setText} placeholder="輸入訊息…" editable={active!==null}/><Button title="傳送" onPress={send} disabled={active===null}/></View></SafeAreaView>;
+}
+
+function Chat({onBack}){
+  const [conversationId,setConversationId]=useState(null),[messages,setMessages]=useState([]),[text,setText]=useState(''),[error,setError]=useState('');
+  const load=useCallback(async()=>{if(!conversationId)return;try{setMessages(await api(`/support-messages?conversation_id=${conversationId}`));setError('');}catch(e){setError(e.message)}},[conversationId]);
+  useEffect(()=>{let mounted=true;(async()=>{try{const conversations=await api('/support-conversations');const conversation=conversations[0]||await api('/support-conversations',{method:'POST',body:{}});if(mounted)setConversationId(Number(conversation.conversation_id));}catch(e){if(mounted)setError(e.message)}})();return()=>{mounted=false}},[]);
+  useEffect(()=>{if(!conversationId)return;load();const timer=setInterval(load,2000);return()=>clearInterval(timer)},[conversationId,load]);
+  const send=async()=>{if(!text.trim()||!conversationId)return;try{await api('/support-messages',{method:'POST',body:{conversation_id:conversationId,content:text.trim()}});setText('');await load();}catch(e){Alert.alert('訊息失敗',e.message)}};
+  return <SafeAreaView style={s.flex}><Header title="白鵝客服" onBack={onBack}/>{error?<Text style={s.errorText}>{error}</Text>:null}<FlatList style={s.flex} data={messages} keyExtractor={m=>String(m.message_id)} contentContainerStyle={s.content} renderItem={({item})=><View style={s.chat}><Text>{item.sender_name} · {formatTaipeiTime(item.sent_at)}</Text><Text>{item.content}</Text></View>} ListEmptyComponent={<Text style={s.empty}>傳送訊息即可開始與客服對話</Text>}/><View style={s.row}><TextInput style={[s.input,{flex:1}]} value={text} onChangeText={setText} placeholder="輸入訊息…" editable={conversationId!==null}/><Button title="送出" onPress={send} disabled={conversationId===null}/></View></SafeAreaView>;
+}
+
+function Admin({onLogout}) {
+  const [tab,setTab]=useState('members');
+  const [members,setMembers]=useState([]),[products,setProducts]=useState([]),[conversations,setConversations]=useState([]);
+  const [activeConversation,setActiveConversation]=useState(null),[messages,setMessages]=useState([]),[text,setText]=useState('');
+  const [loading,setLoading]=useState(false),[error,setError]=useState('');
+
+  const loadMembers=useCallback(async()=>{
+    try{setMembers(await api('/staff-users'));}catch(e){setError(e.message);}
+  },[]);
+  const loadProducts=useCallback(async()=>{
+    try{setProducts(await api('/staff-products'));}catch(e){setError(e.message);}
+  },[]);
+  const loadConversations=useCallback(async()=>{
+    try{
+      const rows=await api('/support-conversations');
+      setConversations(Array.isArray(rows)?rows:[]);
+      if(!activeConversation&&rows?.length)setActiveConversation(Number(rows[0].conversation_id));
+    }catch(e){setError(e.message);}
+  },[activeConversation]);
+  const loadMessages=useCallback(async(id=activeConversation)=>{
+    if(!id)return;
+    try{setMessages(await api(`/support-messages?conversation_id=${encodeURIComponent(id)}`));setError('');}
+    catch(e){setError(e.message);}
+  },[activeConversation]);
+
+  const refresh=useCallback(async()=>{
+    setLoading(true);setError('');
+    await Promise.all([loadMembers(),loadProducts(),loadConversations()]);
+    setLoading(false);
+  },[loadMembers,loadProducts,loadConversations]);
+  useEffect(()=>{refresh();},[]);
+  useEffect(()=>{
+    if(tab==='support')loadConversations();
+  },[tab,loadConversations]);
+  useEffect(()=>{
+    if(!activeConversation)return;
+    loadMessages(activeConversation);
+    const timer=setInterval(()=>loadMessages(activeConversation),2500);
+    return()=>clearInterval(timer);
+  },[activeConversation,loadMessages]);
+
+  const toggleMember=async(member)=>{
+    const suspended=member.status==='active';
+    Alert.alert(suspended?'停用會員':'啟用會員',`確定要${suspended?'停用':'啟用'}「${member.username}」嗎？`,[
+      {text:'取消',style:'cancel'},
+      {text:suspended?'停用':'啟用',style:suspended?'destructive':'default',onPress:async()=>{
+        try{await api('/staff-users',{method:'PUT',body:{user_id:member.user_id,status:suspended?'suspended':'active'}});await loadMembers();}
+        catch(e){Alert.alert('會員狀態更新失敗',e.message);}
+      }}
+    ]);
+  };
+  const forceDelist=product=>Alert.alert('強制下架商品','確定要強制下架「'+product.title+'」？買家將無法瀏覽或購買，購物車中的商品也會移除。',[
+    {text:'取消',style:'cancel'},
+    {text:'強制下架',style:'destructive',onPress:async()=>{
+      try{await api(`/staff-products/${product.product_id}/force-delisting`,{method:'PUT'});await loadProducts();}
+      catch(e){Alert.alert('強制下架失敗',e.message);}
+    }}
+  ]);
+  const restoreProduct=async product=>{
+    try{await api(`/staff-products/${product.product_id}/restore`,{method:'PUT'});await loadProducts();}
+    catch(e){Alert.alert('恢復上架失敗',e.message);}
+  };
+  const send=async()=>{
+    if(!text.trim()||!activeConversation)return;
+    try{await api('/support-messages',{method:'POST',body:{conversation_id:activeConversation,content:text.trim()}});setText('');await Promise.all([loadMessages(activeConversation),loadConversations()]);}
+    catch(e){Alert.alert('客服訊息傳送失敗',e.message);}
+  };
+
+  return <SafeAreaView style={s.flex}>
+    <View style={s.toolbar}><Text style={s.title}>白鵝管理後台</Text><Button title="重新整理" onPress={refresh}/><Button title="登出" onPress={onLogout}/></View>
+    <View style={s.navRow}>
+      <Pressable style={[s.optionChip,tab==='members'&&s.optionChipActive]} onPress={()=>setTab('members')}><Text>會員管理</Text></Pressable>
+      <Pressable style={[s.optionChip,tab==='products'&&s.optionChipActive]} onPress={()=>setTab('products')}><Text>商品管理</Text></Pressable>
+      <Pressable style={[s.optionChip,tab==='support'&&s.optionChipActive]} onPress={()=>setTab('support')}><Text>客服聊天室</Text></Pressable>
+    </View>
+    {loading?<ActivityIndicator/>:null}{error?<Text style={s.errorText}>{error}</Text>:null}
+    {tab==='members'?<FlatList data={members} keyExtractor={m=>String(m.user_id)} contentContainerStyle={s.content} renderItem={({item})=><View style={s.card}><Text style={s.cardTitle}>{item.username}</Text><Text>{item.email}</Text><Text>角色：{item.role==='admin'?'系統管理員':'一般會員'}　狀態：{item.status==='active'?'啟用中':'已停用'}</Text>{item.role!== 'admin'?<Button title={item.status==='active'?'停用':'啟用'} color={item.status==='active'?'#b42318':'#5a78a8'} onPress={()=>toggleMember(item)}/>:null}</View>}/>:null}
+    {tab==='products'?<FlatList data={products} keyExtractor={p=>String(p.product_id)} contentContainerStyle={s.content} renderItem={({item})=>{const forced=item.stock_status==='已下架'&&item.delisting_reason==='admin';return <View style={s.card}><Text style={s.cardTitle}>{item.title}</Text><Text>賣家：{item.seller_name}（{item.seller_email}）</Text><Text>庫存：{item.stock_quantity}　狀態：{item.stock_status}{forced?'（管理員強制下架）':item.delisting_reason==='seller'?'（賣家自行下架）':''}</Text>{forced?<Button title="恢復上架" onPress={()=>restoreProduct(item)}/>:<Button title="強制下架" color="#b42318" onPress={()=>forceDelist(item)}/>}</View>}}/>:null}
+    {tab==='support'?<View style={s.chatLayout}>
+      <FlatList horizontal data={conversations} keyExtractor={c=>String(c.conversation_id)} contentContainerStyle={s.conversationStrip} renderItem={({item})=><Pressable style={[s.conversationChip,activeConversation===Number(item.conversation_id)&&s.optionChipActive]} onPress={()=>{setActiveConversation(Number(item.conversation_id));loadMessages(Number(item.conversation_id));}}><Text style={s.cardTitle}>{item.customer_name}</Text><Text numberOfLines={1}>{item.last_message||'尚無訊息'}</Text></Pressable>}/>
+      <FlatList style={s.flex} data={messages} keyExtractor={m=>String(m.message_id)} contentContainerStyle={s.content} renderItem={({item})=><View style={s.chat}><Text>{item.sender_name} · {formatTaipeiTime(item.sent_at)}</Text><Text>{item.content}</Text></View>} ListEmptyComponent={<Text style={s.empty}>{activeConversation?'尚無訊息':'請選擇客服對話'}</Text>}/>
+      <View style={s.row}><TextInput style={[s.input,{flex:1}]} value={text} onChangeText={setText} placeholder="輸入客服回覆…" editable={activeConversation!==null}/><Button title="回覆" onPress={send} disabled={activeConversation===null}/></View>
+    </View>:null}
+  </SafeAreaView>;
 }
 
 export default function App(){
-  const [user,setUser]=useState(null),[screen,setScreen]=useState('PRODUCTS');
-  useEffect(()=>{AsyncStorage.getItem(URL_KEY).then(v=>{if(v)API=v})},[]);
-  const logout=()=>{if(token)fetch(API+'/users?action=logout',{method:'POST',headers:{Authorization:'Bearer '+token}}).catch(()=>{});token=null;setUser(null);}
+  const [user,setUser]=useState(null),[screen,setScreen]=useState('PRODUCTS'),[initialPartnerId,setInitialPartnerId]=useState(null);
+  useEffect(()=>{
+    (async()=>{
+      const [savedApi,savedToken,savedUser]=await AsyncStorage.multiGet([URL_KEY,TOKEN_KEY,USER_KEY]);
+      if(savedApi[1])API=savedApi[1];
+      if(savedToken[1]&&savedUser[1]){
+        token=savedToken[1];
+        try{
+          const me=await api('/users');
+          setUser(me);
+        }catch(e){
+          token=null;
+          await AsyncStorage.multiRemove([TOKEN_KEY,USER_KEY]);
+          setUser(null);
+        }
+      }
+    })();
+  },[]);
+  const logout=async()=>{if(token)await api('/users?action=logout',{method:'POST'}).catch(()=>{});token=null;await AsyncStorage.multiRemove([TOKEN_KEY,USER_KEY]);setUser(null);setScreen('PRODUCTS')};
+  const openPrivateChat=(partnerId=null)=>{setInitialPartnerId(partnerId);setScreen('PRIVATE_CHAT')};
   if(!user)return <Login onLogin={setUser}/>;
+  if(user.role==='admin')return <Admin onLogout={logout}/>;
   if(screen==='CART')return <Cart onBack={()=>setScreen('PRODUCTS')}/>;
-  if(screen==='INVENTORY')return <Inventory onBack={()=>setScreen('PRODUCTS')}/>;
-  if(screen==='WISH')return <Wishes onBack={()=>setScreen('PRODUCTS')} onChat={()=>setScreen('CHAT')} userId={user.user_id}/>;
-  if(screen==='CHAT')return <Chat onBack={()=>setScreen('PRODUCTS')} userId={user.user_id}/>;
-  return <Products onCart={()=>setScreen('CART')} onChat={()=>setScreen('CHAT')} onWishes={()=>setScreen('WISH')} onInventory={()=>setScreen('INVENTORY')} onLogout={logout}/>;
+  if(screen==='INVENTORY')return <Inventory onBack={()=>setScreen('PRODUCTS')} onOrders={()=>setScreen('SELLER_ORDERS')}/>;
+  if(screen==='SELLER_ORDERS')return <SellerOrders onBack={()=>setScreen('INVENTORY')}/>;
+  if(screen==='PURCHASE_HISTORY')return <PurchaseHistory onBack={()=>setScreen('PRODUCTS')}/>;
+  if(screen==='WISH')return <Wishes onBack={()=>setScreen('PRODUCTS')} onPrivateChat={openPrivateChat} userId={user.user_id}/>;
+  if(screen==='PRIVATE_CHAT')return <PrivateChat onBack={()=>setScreen('PRODUCTS')} initialPartnerId={initialPartnerId}/>;
+  if(screen==='CHAT')return <Chat onBack={()=>setScreen('PRODUCTS')}/>;
+  return <Products onCart={()=>setScreen('CART')} onChat={()=>openPrivateChat()} onWishes={()=>setScreen('WISH')} onInventory={()=>setScreen('INVENTORY')} onOrders={()=>setScreen('SELLER_ORDERS')} onPurchaseHistory={()=>setScreen('PURCHASE_HISTORY')} onLogout={logout}/>;
 }
 
-const s=StyleSheet.create({flex:{flex:1,backgroundColor:'#f7f4ec'},center:{flex:1,alignItems:'center',justifyContent:'center',padding:24,backgroundColor:'#f7f4ec'},brand:{fontSize:32,fontWeight:'800',color:'#5a78a8'},sub:{marginBottom:24,color:'#777'},toolbar:{flexDirection:'row',alignItems:'center',gap:6,padding:8,flexWrap:'wrap'},title:{fontSize:20,fontWeight:'700',flex:1},input:{borderWidth:1,borderColor:'#d7d2c7',borderRadius:8,padding:10,marginVertical:6,width:'100%',backgroundColor:'#fff'},card:{backgroundColor:'#fff',borderRadius:12,padding:14,marginBottom:10,borderWidth:1,borderColor:'#eee'},cartList:{flexGrow:1,padding:12},cartRow:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:12,backgroundColor:'#fff',borderRadius:12,padding:14,marginHorizontal:12,marginBottom:10,borderWidth:1,borderColor:'#eee'},cartDetails:{flex:1},quantityControls:{flexDirection:'row',alignItems:'center',gap:10,marginTop:8},quantityButton:{width:32,height:32,alignItems:'center',justifyContent:'center',borderRadius:6,backgroundColor:'#edf1f7'},quantityButtonDisabled:{opacity:0.4},quantityButtonText:{fontSize:20,fontWeight:'700',color:'#5a78a8'},quantityValue:{minWidth:24,textAlign:'center',fontWeight:'700'},cartFooter:{paddingHorizontal:16,paddingTop:12,paddingBottom:8,backgroundColor:'#fff',borderTopWidth:1,borderTopColor:'#eee'},cartTotal:{fontSize:18,fontWeight:'700',marginBottom:8,textAlign:'right',color:'#5a78a8'},removeButton:{backgroundColor:'#b42318',paddingHorizontal:14,paddingVertical:10,borderRadius:8},removeButtonText:{color:'#fff',fontWeight:'700'},cardTitle:{fontSize:17,fontWeight:'700',marginBottom:4},bundleNotice:{marginTop:8,padding:10,borderRadius:8,backgroundColor:'#fff2d6',borderWidth:1,borderColor:'#e4b765'},bundleTitle:{fontWeight:'700',color:'#80520a',marginBottom:3},price:{color:'#d66b4c',fontWeight:'700',marginTop:6},empty:{textAlign:'center',marginTop:40,color:'#777'},row:{flexDirection:'row',alignItems:'center',gap:8,paddingHorizontal:8},chat:{alignSelf:'flex-start',backgroundColor:'#fff',padding:10,borderRadius:10,margin:8,maxWidth:'80%'}});
+const s=StyleSheet.create({
+  flex:{flex:1,backgroundColor:'#f7f4ec'},center:{flex:1,alignItems:'center',justifyContent:'center',padding:24,backgroundColor:'#f7f4ec'},brand:{fontSize:32,fontWeight:'800',color:'#5a78a8'},sub:{marginBottom:24,color:'#777'},toolbar:{flexDirection:'row',alignItems:'center',gap:6,padding:8,flexWrap:'wrap'},title:{fontSize:20,fontWeight:'700',flex:1},input:{borderWidth:1,borderColor:'#d7d2c7',borderRadius:8,padding:10,marginVertical:6,width:'100%',backgroundColor:'#fff'},textArea:{height:100,textAlignVertical:'top'},card:{backgroundColor:'#fff',borderRadius:12,padding:14,marginBottom:10,borderWidth:1,borderColor:'#eee'},cardTitle:{fontSize:17,fontWeight:'700',marginBottom:4},price:{color:'#d66b4c',fontWeight:'700',marginTop:6,fontSize:18},muted:{color:'#777'},empty:{textAlign:'center',marginTop:40,color:'#777'},row:{flexDirection:'row',alignItems:'center',gap:8,paddingHorizontal:8},navRow:{flexDirection:'row',flexWrap:'wrap',gap:8,paddingHorizontal:8,paddingBottom:8},content:{padding:12,gap:8},linkButton:{marginTop:16,padding:8},linkText:{color:'#5a78a8',fontWeight:'700'},detailTitle:{fontSize:24,fontWeight:'800'},description:{marginVertical:8,lineHeight:22},bundleNotice:{marginTop:8,padding:10,borderRadius:8,backgroundColor:'#fff2d6',borderWidth:1,borderColor:'#e4b765'},bundleTitle:{fontWeight:'700',color:'#80520a',marginBottom:3},productImage:{width:'100%',height:220,borderRadius:12,marginBottom:12},imagePlaceholder:{width:'100%',height:180,borderRadius:12,backgroundColor:'#eee',alignItems:'center',justifyContent:'center',marginBottom:12},listingForm:{maxHeight:'65%',paddingHorizontal:12},label:{fontWeight:'700',marginTop:8},optionRow:{flexDirection:'row',flexWrap:'wrap',gap:6,marginVertical:6},optionChip:{paddingHorizontal:10,paddingVertical:8,borderRadius:16,borderWidth:1,borderColor:'#d7d2c7',backgroundColor:'#fff'},optionChipActive:{backgroundColor:'#dfe8f5',borderColor:'#5a78a8'},selectedImage:{width:'100%',height:180,borderRadius:10,marginVertical:8},cartRow:{flexDirection:'row',alignItems:'center',gap:12,backgroundColor:'#fff',borderRadius:12,padding:14,borderWidth:1,borderColor:'#eee'},quantityControls:{flexDirection:'row',alignItems:'center',gap:10,marginTop:8},quantityButton:{width:32,height:32,alignItems:'center',justifyContent:'center',borderRadius:6,backgroundColor:'#edf1f7'},disabled:{opacity:0.4},quantityButtonText:{fontSize:20,fontWeight:'700',color:'#5a78a8'},quantityValue:{minWidth:24,textAlign:'center',fontWeight:'700'},removeButton:{backgroundColor:'#b42318',paddingHorizontal:14,paddingVertical:10,borderRadius:8},removeButtonText:{color:'#fff',fontWeight:'700'},cartFooter:{paddingHorizontal:16,paddingTop:12,paddingBottom:8,backgroundColor:'#fff',borderTopWidth:1,borderTopColor:'#eee'},cartTotal:{fontSize:18,fontWeight:'700',marginBottom:8,textAlign:'right',color:'#5a78a8'},chat:{alignSelf:'flex-start',backgroundColor:'#fff',padding:10,borderRadius:10,marginBottom:8,maxWidth:'85%'},chatLayout:{flex:1},conversationStrip:{padding:8,gap:8},conversationChip:{width:180,padding:10,borderRadius:10,borderWidth:1,borderColor:'#ddd',backgroundColor:'#fff'},errorText:{color:'#b42318',textAlign:'center',padding:8}
+});

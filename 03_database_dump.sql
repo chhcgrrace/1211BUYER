@@ -1,5 +1,6 @@
 CREATE DATABASE IF NOT EXISTS white_goose_db CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 USE white_goose_db;
+SET time_zone = '+08:00';
 
 CREATE TABLE Users (
   user_id INT AUTO_INCREMENT PRIMARY KEY,
@@ -35,6 +36,8 @@ CREATE TABLE Products (
   price DECIMAL(10,2) NOT NULL,
   stock_quantity INT NOT NULL DEFAULT 1,
   stock_status ENUM('販售中','已售出','已下架') NOT NULL DEFAULT '販售中',
+  delisting_reason ENUM('seller','admin') DEFAULT NULL,
+  stock_status_before_delisting ENUM('販售中','已售出') DEFAULT NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY (seller_id) REFERENCES Users(user_id) ON DELETE CASCADE,
   FOREIGN KEY (series_id) REFERENCES Anime_Series(series_id) ON DELETE SET NULL,
@@ -159,19 +162,27 @@ CREATE TABLE Revoked_Tokens (
   FOREIGN KEY (user_id) REFERENCES Users(user_id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
 
-CREATE TABLE IF NOT EXISTS Support_Requests (
-  support_request_id INT AUTO_INCREMENT PRIMARY KEY,
-  user_id INT NOT NULL,
-  contact_name VARCHAR(100) NOT NULL,
-  contact_phone VARCHAR(30) NOT NULL,
-  contact_email VARCHAR(254),
-  subject VARCHAR(150) NOT NULL,
-  description TEXT NOT NULL,
-  status ENUM('未處理','處理中','已完成') NOT NULL DEFAULT '未處理',
+CREATE TABLE Support_Conversations (
+  conversation_id INT AUTO_INCREMENT PRIMARY KEY,
+  customer_id INT NOT NULL,
+  admin_id INT NOT NULL,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  KEY idx_support_status_created (status,created_at),
-  KEY idx_support_user_created (user_id,created_at),
-  FOREIGN KEY (user_id) REFERENCES Users(user_id) ON DELETE CASCADE
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uk_support_customer_admin (customer_id,admin_id),
+  KEY idx_support_admin_updated (admin_id,updated_at),
+  FOREIGN KEY (customer_id) REFERENCES Users(user_id) ON DELETE RESTRICT,
+  FOREIGN KEY (admin_id) REFERENCES Users(user_id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE Support_Messages (
+  message_id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  conversation_id INT NOT NULL,
+  sender_id INT NOT NULL,
+  content VARCHAR(1000) NOT NULL,
+  sent_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_support_messages_conversation (conversation_id,message_id),
+  FOREIGN KEY (conversation_id) REFERENCES Support_Conversations(conversation_id) ON DELETE RESTRICT,
+  FOREIGN KEY (sender_id) REFERENCES Users(user_id) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE INDEX idx_products_series_status ON Products(series_id,stock_status,created_at);

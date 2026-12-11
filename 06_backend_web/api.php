@@ -1,4 +1,5 @@
 <?php
+date_default_timezone_set('Asia/Taipei');
 header('Content-Type: application/json; charset=UTF-8');
 header('Access-Control-Allow-Origin: *');
 header('Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS');
@@ -13,6 +14,7 @@ try {
     $config['user'], $config['password'],
     [PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC,PDO::ATTR_EMULATE_PREPARES=>false]
   );
+  $pdo->exec("SET time_zone = '+08:00'");
 } catch (Throwable $e) { http_response_code(500); echo json_encode(['message'=>'MariaDB連線失敗']); exit; }
 
 const TOKEN_TTL=604800;
@@ -44,6 +46,7 @@ function auth($pdo){
   $u['_token']=$token; return $u;
 }
 function requireAdmin($pdo){$u=auth($pdo);if($u['role']!=='admin')out(403,['message'=>'權限不足']);return $u;}
+function requireSupportAdmin($pdo){$u=auth($pdo);if($u['role']!=='admin'||strtolower($u['email'])!=='admin@whitegoose.com')out(403,['message'=>'僅客服管理員可使用此功能']);return $u;}
 function intParam($value,$fallback=0){$v=filter_var($value,FILTER_VALIDATE_INT);return $v===false?$fallback:(int)$v;}
 function textLength($value){if(function_exists('mb_strlen'))return mb_strlen($value,'UTF-8');$length=preg_match_all('/./us',$value);return $length===false?strlen($value):$length;}
 
@@ -165,13 +168,22 @@ case 'products':
     $id=intParam($parts[1]??($_GET['product_id']??0));
     if($id<1)out(400,['message'=>'商品編號不正確']);
     $pdo->beginTransaction();
-    $q=$pdo->prepare('SELECT stock_status FROM Products WHERE product_id=? AND seller_id=? FOR UPDATE');$q->execute([$id,$u['user_id']]);$product=$q->fetch();
+    $q=$pdo->prepare('SELECT stock_status,delisting_reason,stock_status_before_delisting,stock_quantity FROM Products WHERE product_id=? AND seller_id=? FOR UPDATE');$q->execute([$id,$u['user_id']]);$product=$q->fetch();
     if(!$product){$pdo->rollBack();out(404,['message'=>'找不到你的商品']);}
+    if(($parts[2]??'')==='restore'){
+      if($product['delisting_reason']==='admin'){$pdo->rollBack();out(403,['message'=>'此商品由管理員強制下架，只有管理員可以重新上架']);}
+      if($product['stock_status']!=='已下架'){$pdo->commit();out(200,['message'=>'商品目前已上架','product_id'=>$id]);}
+      if($product['delisting_reason']!=='seller'||$product['stock_status_before_delisting']!=='販售中'||(int)$product['stock_quantity']<1){$pdo->rollBack();out(400,['message'=>'商品目前無可售庫存，無法恢復上架']);}
+      $q=$pdo->prepare('UPDATE Products SET stock_status=\'販售中\',delisting_reason=NULL,stock_status_before_delisting=NULL WHERE product_id=? AND seller_id=? AND stock_status=\'已下架\' AND delisting_reason=\'seller\'');$q->execute([$id,$u['user_id']]);
+      $pdo->commit();
+      out(200,['message'=>'商品已恢復上架','product_id'=>$id,'stock_status'=>'販售中','delisting_reason'=>null,'stock_status_before_delisting'=>null]);
+    }
     if($product['stock_status']==='已下架'){$pdo->commit();out(200,['message'=>'商品已下架','product_id'=>$id]);}
-    $q=$pdo->prepare('UPDATE Products SET stock_status=\'已下架\' WHERE product_id=? AND seller_id=?');$q->execute([$id,$u['user_id']]);
+    if($product['stock_status']!=='販售中'){$pdo->rollBack();out(400,['message'=>'已售出商品無法自行下架']);}
+    $q=$pdo->prepare('UPDATE Products SET stock_status_before_delisting=stock_status,stock_status=\'已下架\',delisting_reason=\'seller\' WHERE product_id=? AND seller_id=?');$q->execute([$id,$u['user_id']]);
     $q=$pdo->prepare('DELETE FROM Cart WHERE product_id=?');$q->execute([$id]);
     $pdo->commit();
-    out(200,['message'=>'商品已下架，並已從買家購物車移除','product_id'=>$id]);
+    out(200,['message'=>'商品已下架，並已從買家購物車移除','product_id'=>$id,'stock_status'=>'已下架','delisting_reason'=>'seller']);
   }
   break;
 
@@ -214,28 +226,13 @@ case 'seller-orders':
   break;
 
 case 'support-requests':
-  $u=auth($pdo);
-  if($method==='POST'){
-    $b=readJson();
-    $name=is_string($b['contact_name']??null)?trim($b['contact_name']):'';
-    $phone=is_string($b['contact_phone']??null)?trim($b['contact_phone']):'';
-    $email=is_string($b['contact_email']??null)?trim($b['contact_email']):'';
-    $subject=is_string($b['subject']??null)?trim($b['subject']):'';
-    $description=is_string($b['description']??null)?trim($b['description']):'';
-    if($name===''||$phone===''||$subject===''||$description==='')out(400,['message'=>'請填寫姓名、聯絡電話、問題主旨和問題描述']);
-    if(textLength($name)>100||textLength($phone)>30||textLength($email)>254||textLength($subject)>150||textLength($description)>5000)out(400,['message'=>'客服資料超出欄位長度']);
-    if($email!==''&&!filter_var($email,FILTER_VALIDATE_EMAIL))out(400,['message'=>'Email 格式不正確']);
-    $q=$pdo->prepare('INSERT INTO Support_Requests(user_id,contact_name,contact_phone,contact_email,subject,description) VALUES(?,?,?,?,?,?)');
-    $q->execute([$u['user_id'],$name,$phone,$email!==''?$email:null,$subject,$description]);
-    out(201,['message'=>'客服需求已送出','support_request_id'=>(int)$pdo->lastInsertId()]);
-  }
-  break;
+  out(410,['message'=>'客服需求表單已停用，請改用客服聊天室']);
 
 case 'cart':
   $u=auth($pdo);
   if($method==='GET'){ $q=$pdo->prepare('SELECT c.*,p.title,p.price,p.stock_quantity FROM Cart c JOIN Products p ON p.product_id=c.product_id WHERE c.user_id=?');$q->execute([$u['user_id']]);out(200,$q->fetchAll()); }
   if($method==='POST'){ $b=readJson();$productId=intParam($b['product_id']??0);$quantity=max(1,intParam($b['quantity']??1,1));if($productId<1)out(400,['message'=>'商品編號不正確']);$pdo->beginTransaction();$q=$pdo->prepare('SELECT stock_status,stock_quantity FROM Products WHERE product_id=? FOR UPDATE');$q->execute([$productId]);$product=$q->fetch();if(!$product||$product['stock_status']!=='販售中'||(int)$product['stock_quantity']<1){$pdo->rollBack();out(400,['message'=>'商品已下架或目前無法購買']);}$q=$pdo->prepare('INSERT INTO Cart(user_id,product_id,quantity) VALUES(?,?,?) ON DUPLICATE KEY UPDATE quantity=quantity+VALUES(quantity)');$q->execute([$u['user_id'],$productId,$quantity]);$pdo->commit();out(200,['message'=>'已加入購物車']); }
-  if($method==='PUT'){ $b=readJson();$q=$pdo->prepare('UPDATE Cart SET quantity=? WHERE cart_id=? AND user_id=?');$q->execute([max(1,(int)$b['quantity']),intParam($b['cart_id']),$u['user_id']]);out(200,['message'=>'數量已更新']); }
+  if($method==='PUT'){ $b=readJson();$quantity=filter_var($b['quantity']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);if($quantity===false)out(400,['message'=>'商品數量不正確']);$pdo->beginTransaction();$q=$pdo->prepare('SELECT p.stock_status,p.stock_quantity FROM Cart c JOIN Products p ON p.product_id=c.product_id WHERE c.cart_id=? AND c.user_id=? FOR UPDATE');$q->execute([intParam($b['cart_id']??0),$u['user_id']]);$product=$q->fetch();if(!$product){$pdo->rollBack();out(404,['message'=>'購物車商品不存在']);}if($product['stock_status']!=='販售中'||$quantity>(int)$product['stock_quantity']){$pdo->rollBack();out(400,['message'=>'商品已下架或庫存不足，無法更新數量']);}$q=$pdo->prepare('UPDATE Cart SET quantity=? WHERE cart_id=? AND user_id=?');$q->execute([$quantity,intParam($b['cart_id']),$u['user_id']]);$pdo->commit();out(200,['message'=>'數量已更新']); }
   if($method==='DELETE'){ $id=intParam($_GET['cart_id']??0);$q=$pdo->prepare('DELETE FROM Cart WHERE cart_id=? AND user_id=?');$q->execute([$id,$u['user_id']]);out(200,['message'=>'已移除']); }
   break;
 
@@ -392,16 +389,83 @@ case 'staff-users':
   $u=requireAdmin($pdo);if($method==='GET'){$q=$pdo->query('SELECT user_id,username,email,role,status,created_at FROM Users');out(200,$q->fetchAll());}
   if($method==='PUT'){$b=readJson();$q=$pdo->prepare('UPDATE Users SET status=? WHERE user_id=?');$q->execute([$b['status']==='suspended'?'suspended':'active',(int)$b['user_id']]);out(200,['message'=>'會員狀態已更新']);}
   break;
-case 'staff-support-requests':
-  requireAdmin($pdo);
+case 'support-conversations':
+  $u=auth($pdo);
   if($method==='GET'){
-    $q=$pdo->query('SELECT r.support_request_id,r.contact_name,r.contact_phone,COALESCE(NULLIF(r.contact_email,\'\'),u.email) AS contact_email,r.subject,r.description,r.status,r.created_at,u.username AS account_name FROM Support_Requests r JOIN Users u ON u.user_id=r.user_id ORDER BY r.created_at DESC,r.support_request_id DESC');
+    if($u['role']==='admin'){
+      $u=requireSupportAdmin($pdo);
+      $q=$pdo->prepare('SELECT c.conversation_id,c.customer_id,customer.username AS customer_name,customer.email AS customer_email,c.updated_at,(SELECT m.content FROM Support_Messages m WHERE m.conversation_id=c.conversation_id ORDER BY m.message_id DESC LIMIT 1) AS last_message,(SELECT m.sent_at FROM Support_Messages m WHERE m.conversation_id=c.conversation_id ORDER BY m.message_id DESC LIMIT 1) AS last_sent_at FROM Support_Conversations c JOIN Users customer ON customer.user_id=c.customer_id WHERE c.admin_id=? ORDER BY COALESCE((SELECT MAX(m.sent_at) FROM Support_Messages m WHERE m.conversation_id=c.conversation_id),c.created_at) DESC,c.conversation_id DESC');
+      $q->execute([$u['user_id']]);out(200,$q->fetchAll());
+    }
+    if($u['role']!=='customer')out(403,['message'=>'此功能僅供一般會員及客服管理員使用']);
+    $q=$pdo->prepare('SELECT c.conversation_id,c.admin_id,c.updated_at,(SELECT m.content FROM Support_Messages m WHERE m.conversation_id=c.conversation_id ORDER BY m.message_id DESC LIMIT 1) AS last_message,(SELECT m.sent_at FROM Support_Messages m WHERE m.conversation_id=c.conversation_id ORDER BY m.message_id DESC LIMIT 1) AS last_sent_at FROM Support_Conversations c WHERE c.customer_id=? ORDER BY c.conversation_id DESC');
+    $q->execute([$u['user_id']]);out(200,$q->fetchAll());
+  }
+  if($method==='POST'){
+    if($u['role']!=='customer')out(403,['message'=>'只有一般會員可以建立客服對話']);
+    $q=$pdo->prepare('INSERT IGNORE INTO Support_Conversations(customer_id,admin_id) SELECT ?,user_id FROM Users WHERE email=\'admin@whitegoose.com\' AND role=\'admin\' AND status=\'active\'');
+    $q->execute([$u['user_id']]);
+    $q=$pdo->prepare('SELECT conversation_id,admin_id FROM Support_Conversations WHERE customer_id=?');
+    $q->execute([$u['user_id']]);$conversation=$q->fetch();
+    if(!$conversation)out(503,['message'=>'客服帳號目前無法使用，請稍後再試']);
+    out(200,['conversation_id'=>(int)$conversation['conversation_id'],'admin_id'=>(int)$conversation['admin_id']]);
+  }
+  break;
+
+case 'support-messages':
+  $u=auth($pdo);
+  if($u['role']==='admin')$u=requireSupportAdmin($pdo);
+  elseif($u['role']!=='customer')out(403,['message'=>'此功能僅供一般會員及客服管理員使用']);
+  if($method==='POST'){
+    $b=readJson();$conversationId=intParam($b['conversation_id']??0);$content=is_string($b['content']??null)?trim($b['content']):'';
+    if($conversationId<1)out(400,['message'=>'客服對話編號不正確']);
+    if($content==='')out(400,['message'=>'請輸入訊息內容']);
+    if(textLength($content)>1000)out(400,['message'=>'訊息不可超過1000字']);
+    $sql='SELECT conversation_id FROM Support_Conversations WHERE conversation_id=? AND '.($u['role']==='admin'?'admin_id=?':'customer_id=?');
+    $q=$pdo->prepare($sql);$q->execute([$conversationId,$u['user_id']]);
+    if(!$q->fetch())out(404,['message'=>'客服對話不存在或無權限傳送訊息']);
+    $q=$pdo->prepare('INSERT INTO Support_Messages(conversation_id,sender_id,content) VALUES(?,?,?)');
+    $q->execute([$conversationId,$u['user_id'],$content]);
+    out(201,['message'=>'訊息已送出','message_id'=>(int)$pdo->lastInsertId()]);
+  }
+  if($method==='GET'){
+    $conversationId=intParam($_GET['conversation_id']??0);
+    if($conversationId<1)out(400,['message'=>'客服對話編號不正確']);
+    $sql='SELECT conversation_id FROM Support_Conversations WHERE conversation_id=? AND '.($u['role']==='admin'?'admin_id=?':'customer_id=?');
+    $q=$pdo->prepare($sql);$q->execute([$conversationId,$u['user_id']]);
+    if(!$q->fetch())out(404,['message'=>'客服對話不存在或無權限查看']);
+    $q=$pdo->prepare('SELECT m.message_id,m.conversation_id,m.sender_id,m.content,m.sent_at,u.username AS sender_name,u.role AS sender_role FROM Support_Messages m JOIN Users u ON u.user_id=m.sender_id WHERE m.conversation_id=? ORDER BY m.message_id ASC');
+    $q->execute([$conversationId]);out(200,$q->fetchAll());
+  }
+  break;
+
+case 'staff-products':
+  $u=requireAdmin($pdo);
+  if($method==='GET'){
+    $q=$pdo->query('SELECT p.product_id,p.seller_id,p.title,p.price,p.stock_quantity,p.stock_status,p.delisting_reason,p.stock_status_before_delisting,p.created_at,u.username AS seller_name,u.email AS seller_email FROM Products p JOIN Users u ON u.user_id=p.seller_id ORDER BY p.created_at DESC,p.product_id DESC');
     out(200,$q->fetchAll());
+  }
+  if($method==='PUT'){
+    $id=intParam($parts[1]??0);$action=$parts[2]??'';$b=readJson();
+    if($id<1)out(400,['message'=>'商品編號不正確']);
+    if(!in_array($action,['force-delisting','restore'],true))out(400,['message'=>'商品管理操作不正確']);
+    $pdo->beginTransaction();
+    $q=$pdo->prepare('SELECT stock_status,delisting_reason,stock_status_before_delisting,stock_quantity FROM Products WHERE product_id=? FOR UPDATE');$q->execute([$id]);$product=$q->fetch();
+    if(!$product){$pdo->rollBack();out(404,['message'=>'商品不存在']);}
+    if($action==='force-delisting'){
+      $q=$pdo->prepare('UPDATE Products SET stock_status_before_delisting=CASE WHEN stock_status=\'已下架\' THEN COALESCE(stock_status_before_delisting,IF(stock_quantity>0,\'販售中\',\'已售出\')) ELSE stock_status END,stock_status=\'已下架\',delisting_reason=\'admin\' WHERE product_id=?');$q->execute([$id]);
+      $q=$pdo->prepare('DELETE FROM Cart WHERE product_id=?');$q->execute([$id]);
+      $pdo->commit();out(200,['message'=>'商品已由管理員強制下架','product_id'=>$id,'stock_status'=>'已下架','delisting_reason'=>'admin']);
+    }
+    if($product['stock_status']!=='已下架'||$product['delisting_reason']!=='admin'){$pdo->rollBack();out(403,['message'=>'只有管理員強制下架的商品可由此功能重新上架']);}
+    $restoreStatus=$product['stock_status_before_delisting']??((int)$product['stock_quantity']>0?'販售中':'已售出');
+    if($restoreStatus==='販售中'&&(int)$product['stock_quantity']<1)$restoreStatus='已售出';
+    $q=$pdo->prepare('UPDATE Products SET stock_status=?,delisting_reason=NULL,stock_status_before_delisting=NULL WHERE product_id=?');$q->execute([$restoreStatus,$id]);
+    $pdo->commit();out(200,['message'=>$restoreStatus==='販售中'?'商品已重新上架':'商品已解除強制下架，目前已售出','product_id'=>$id,'stock_status'=>$restoreStatus,'delisting_reason'=>null,'stock_status_before_delisting'=>null]);
   }
   break;
 case 'staff-series':
 case 'staff-characters':
-case 'staff-products':
 case 'staff-orders':
   requireAdmin($pdo);out(200,['message'=>'管理端資料可由 /staff-* 路由擴充','resource'=>$resource]);
 default:
