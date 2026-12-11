@@ -3,8 +3,7 @@ import {ActivityIndicator,Alert,Button,FlatList,Image,Pressable,SafeAreaView,Scr
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as ImagePicker from 'expo-image-picker';
 
-const DEFAULT_API='http://107.22.16.147/第3組_白鵝交易平台/06_backend_web/api.php';
-const URL_KEY='@whitegoose/api_url';
+const DEFAULT_API='http://100.63.255.53/第3組_白鵝交易平台/06_backend_web/api.php';
 const TOKEN_KEY='@whitegoose/token';
 const USER_KEY='@whitegoose/user';
 let API=DEFAULT_API,token=null;
@@ -42,12 +41,10 @@ function Header({title,onBack,actionTitle,onAction,actionDisabled=false}){
 function Login({onLogin}){
   const [email,setEmail]=useState(''),[password,setPassword]=useState('');
   const [username,setUsername]=useState(''),[confirmation,setConfirmation]=useState('');
-  const [url,setUrl]=useState(API),[busy,setBusy]=useState(false),[register,setRegister]=useState(false);
+  const [busy,setBusy]=useState(false),[register,setRegister]=useState(false);
   const submit=async()=>{
     setBusy(true);
     try{
-      API=url.replace(/\/+$/,'');
-      await AsyncStorage.setItem(URL_KEY,API);
       if(register){
         if(password!==confirmation)throw new Error('兩次輸入的密碼不一致');
         await api('/users',{method:'POST',body:{username,email,password,password_confirmation:confirmation}});
@@ -65,7 +62,6 @@ function Login({onLogin}){
   return <SafeAreaView style={s.center}>
     <Text style={s.brand}>白鵝(buyer)</Text><Text style={s.sub}>動漫周邊交易平台</Text>
     {register?<TextInput style={s.input} value={username} onChangeText={setUsername} placeholder="使用者名稱" maxLength={50}/>:null}
-    <TextInput style={s.input} value={url} onChangeText={setUrl} autoCapitalize="none"/>
     <TextInput style={s.input} value={email} onChangeText={setEmail} autoCapitalize="none" keyboardType="email-address" placeholder="Email"/>
     <TextInput style={s.input} value={password} onChangeText={setPassword} secureTextEntry placeholder={register?'設定密碼（至少 6 個字元）':'密碼'}/>
     {register?<TextInput style={s.input} value={confirmation} onChangeText={setConfirmation} secureTextEntry placeholder="再次輸入密碼"/>:null}
@@ -278,8 +274,9 @@ export default function App(){
   const [user,setUser]=useState(null),[screen,setScreen]=useState('PRODUCTS'),[initialPartnerId,setInitialPartnerId]=useState(null);
   useEffect(()=>{
     (async()=>{
-      const [savedApi,savedToken,savedUser]=await AsyncStorage.multiGet([URL_KEY,TOKEN_KEY,USER_KEY]);
-      if(savedApi[1])API=savedApi[1];
+      const [savedToken,savedUser]=await AsyncStorage.multiGet([TOKEN_KEY,USER_KEY]);
+      API=DEFAULT_API;
+      await AsyncStorage.removeItem('@whitegoose/api_url');
       if(savedToken[1]&&savedUser[1]){
         token=savedToken[1];
         try{

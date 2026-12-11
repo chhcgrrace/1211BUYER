@@ -29,7 +29,7 @@
         "NSAppTransportSecurity": {
           "NSAllowsLocalNetworking": true,
           "NSExceptionDomains": {
-            "107.22.16.147": {
+            "100.63.255.53": {
               "NSExceptionAllowsInsecureHTTPLoads": true
             },
             "192.168.0.0/16": {
